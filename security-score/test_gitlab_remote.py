@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parent / "scripts"))
 import score as cli
 import score_remote as remote
+import score_remote_sources as remote_sources
 import score_sources as sources
 
 
@@ -108,7 +109,7 @@ class GitLabRemoteTests(unittest.TestCase):
                 with self.assertRaises(sources.SourceError):
                     remote.public_addresses("gitlab.internal", sources.Budget(), port=8443, allow_private=True)
 
-    def request(self, url=None, *, status=200, token_host=None, body=b"{}", tls_error=False, address="10.23.4.5"):
+    def request(self, url=None, *, status=200, token_host=None, body=b"{}", tls_error=False, address="10.23.4.5", query=None):
         response = mock.Mock(status=status)
         response.getheader.return_value = None
         response.read.side_effect = [body, b""]
@@ -127,8 +128,32 @@ class GitLabRemoteTests(unittest.TestCase):
                 url or f"https://{self.HOST}/api/v4/projects/group%2Fproject",
                 sources.Budget(), token=self.TOKEN,
                 token_host=token_host or self.HOST, gitlab_host=self.HOST,
+                **({"body": query} if query is not None else {}),
             )
         return result, connection, raw_socket, factory
+
+    def test_graphql_query_is_a_post_to_the_selected_instance_only(self):
+        query = b'{"query": "{ project }"}'
+        result, connection, _, _ = self.request(f"https://{self.HOST}/api/graphql", query=query)
+        self.assertEqual(result, (b"{}", 200))
+        self.assertEqual(connection.request.call_args.args, ("POST", "/api/graphql"))
+        self.assertEqual(connection.request.call_args.kwargs["body"], query)
+        headers = connection.request.call_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer " + self.TOKEN)
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertNotIn("PRIVATE-TOKEN", headers)
+        for url, arguments in (
+            (f"https://{self.HOST}/api/v4/projects/group%2Fproject", {"gitlab_host": self.HOST}),
+            (f"https://{self.HOST}/api/graphql?x=1", {"gitlab_host": self.HOST}),
+            ("https://other.internal/api/graphql", {"gitlab_host": self.HOST}),
+            ("https://gitlab.com/api/graphql", {"gitlab_host": self.HOST}),
+            ("https://api.github.com/graphql", {}),
+            ("https://gitlab.com/api/v4/projects/group%2Fproject", {}),
+        ):
+            with self.subTest(url=url), mock.patch.object(remote.socket, "socket") as connect:
+                with self.assertRaises(sources.SourceError):
+                    remote.get(url, sources.Budget(), body=query, **arguments)
+                connect.assert_not_called()
 
     def test_private_connection_pins_the_checked_ip_and_keeps_tls_hostname_and_port(self):
         result, connection, raw, factory = self.request()
@@ -212,8 +237,9 @@ class GitLabRemoteTests(unittest.TestCase):
                 remote.get(url, sources.Budget(), gitlab_host=self.HOST)
         raw.connect.assert_called_once_with(("10.23.4.5", 8443))
 
-    def scan(self, *, details=False, failure=None):
+    def scan(self, *, details=False, failure=None, graphql=None):
         source = b"requests.get(url, verify=True)\n"
+        oid = remote_sources.blob_id(source, "b" * 40)
         requests = []
 
         def fetch(url, budget, **kwargs):
@@ -221,13 +247,22 @@ class GitLabRemoteTests(unittest.TestCase):
             if failure:
                 return None, failure
             path = urlsplit(url).path
-            if path.endswith("/repository/branches/main"):
+            if path == "/api/graphql":
+                query = json.loads(kwargs["body"])
+                self.assertEqual(query["variables"]["project"], "group/team/project")
+                self.assertEqual(query["variables"]["ref"], "a" * 40)
+                self.assertEqual(query["variables"]["paths"], ["app.py"])
+                if graphql is not None:
+                    return graphql
+                nodes = [{"path": "app.py", "oid": oid, "rawTextBlob": source.decode()}]
+                data = {"data": {"project": {"repository": {"blobs": {"nodes": nodes}}}}}
+            elif path.endswith("/repository/branches/main"):
                 data = {"protected": True, "commit": {"id": "a" * 40}}
             elif path.endswith("/approval_rules"):
                 data = [{"approvals_required": 1, "applies_to_all_protected_branches": True}]
             elif path.endswith("/repository/tree"):
-                data = [{"path": "app.py", "type": "blob", "mode": "100644", "id": "b" * 40}]
-            elif path.endswith("/repository/blobs/" + "b" * 40 + "/raw"):
+                data = [{"path": "app.py", "type": "blob", "mode": "100644", "id": oid}]
+            elif path.endswith("/repository/blobs/" + oid + "/raw"):
                 return source, 200
             elif path.endswith("/repository/commits"):
                 data = [{"id": "a" * 40, "parent_ids": [], "title": "Initial", "author_email": "private@example.invalid", "committed_date": "2026-11-03T10:00:00Z"}]
@@ -264,12 +299,28 @@ class GitLabRemoteTests(unittest.TestCase):
         self.assertEqual(settings["required_reviews"], "set")
         self.assertEqual(settings["successful_pipeline_before_merge"], "set")
         self.assertTrue(any("ref=" + "a" * 40 in url for url, _ in requests))
-        self.assertTrue(any("/blobs/" + "b" * 40 + "/raw" in url for url, _ in requests))
+        self.assertEqual(
+            sum(urlsplit(url).path == "/api/graphql" for url, _ in requests), 1
+        )
+        self.assertFalse(any("/blobs/" in url for url, _ in requests))
         for url, arguments in requests:
             self.assertEqual(urlsplit(url).netloc, self.HOST)
             self.assertEqual(arguments["token_host"], self.HOST)
             self.assertEqual(arguments["gitlab_host"], self.HOST)
         self.assertNotIn(self.TOKEN, output + errors)
+
+    def test_unusable_graphql_falls_back_to_single_file_reads(self):
+        for response in (
+            (b'{"errors": [{"message": "unsupported"}]}', 200),
+            (None, 404),
+            (b'{"data": {"project": {"repository": {"blobs": {"nodes": '
+             b'[{"path": "app.py", "oid": "OID", "rawTextBlob": "changed"}]}}}}}', 200),
+        ):
+            with self.subTest(response=response):
+                status, output, errors, requests = self.scan(graphql=response)
+                self.assertEqual(status, 0, errors)
+                self.assertEqual(json.loads(output)["coverage"]["files_downloaded"], 1)
+                self.assertEqual(sum("/blobs/" in url for url, _ in requests), 1)
 
     def test_details_history_uses_the_same_gitlab_origin_and_token(self):
         status, output, errors, requests = self.scan(details=True)

@@ -1,6 +1,7 @@
 """Select remote sources from a pinned Git tree, without downloading an archive."""
 
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+import hashlib
 import json
 import re
 import threading
@@ -24,6 +25,16 @@ from score_sources import (
 
 MAX_INDEX = 8 * 1024 * 1024
 MAX_PARALLEL = 8
+# Files per GitLab GraphQL request; one connection page holds at most 100 nodes.
+GRAPHQL_BATCH = 50
+MAX_GRAPHQL = 16 * 1024 * 1024
+GRAPHQL_SECONDS = 20
+GRAPHQL_BLOBS = (
+    "query($project: ID!, $ref: String!, $paths: [String!]!, $count: Int!) {"
+    " project(fullPath: $project) { repository {"
+    " blobs(ref: $ref, paths: $paths, first: $count) { nodes { path oid rawTextBlob } }"
+    " } } }"
+)
 
 
 def read_json(read, url, budget, expected=dict, *, limit=MAX_INDEX):
@@ -109,7 +120,61 @@ def tree_entries(host, project, revision, budget, read, *, exclusions=None):
     raise SourceError("Repository file listing did not finish within the entry limit.")
 
 
-def select_files(host, project, revision, budget, read, *, authenticated=False):
+def blob_id(data, oid):
+    """Git object ID of blob content, in the hash format of the listed ID."""
+    digest = hashlib.sha1 if len(oid) == 40 else hashlib.sha256
+    return digest(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def graphql_blobs(host, project, revision, entries, read):
+    """Contents of listed blobs in one request, kept only when they hash to the listed ID.
+
+    Unverified, missing or non-text nodes stay absent so the caller reads them singly.
+    """
+    wanted = {path: oid for path, oid, _, _ in entries}
+    body = json.dumps(
+        {
+            "query": GRAPHQL_BLOBS,
+            "variables": {
+                "project": project,
+                "ref": revision,
+                "paths": list(wanted),
+                "count": len(wanted),
+            },
+        }
+    ).encode()
+    raw = read(
+        f"https://{host}/api/graphql",
+        limit=MAX_GRAPHQL,
+        body=body,
+        seconds=GRAPHQL_SECONDS,
+    )
+    try:
+        nodes = json.loads(raw)["data"]["project"]["repository"]["blobs"]["nodes"]
+    except (ValueError, RecursionError, KeyError, TypeError):
+        raise SourceError("GitLab GraphQL blob response is unusable.") from None
+    if not isinstance(nodes, list):
+        raise SourceError("GitLab GraphQL blob response is unusable.")
+    found = {}
+    for node in nodes:
+        if not isinstance(node, dict):
+            continue
+        path, text = node.get("path"), node.get("rawTextBlob")
+        oid = wanted.get(path) if isinstance(path, str) else None
+        if oid is None or node.get("oid") != oid or not isinstance(text, str):
+            continue
+        try:
+            data = text.encode("utf-8")
+        except UnicodeError:
+            continue
+        if blob_id(data, oid) == oid:
+            found[path] = data
+    return found
+
+
+def select_files(
+    host, project, revision, budget, read, *, authenticated=False, graphql=False
+):
     selected, exclusions, paths = [], [], set()
     # Pagination must leave time to download sources from the retained pages.
     entries = tree_entries(
@@ -175,12 +240,29 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
     # One rate-limit response stops further downloads: every later request
     # would be rejected as well and only prolongs the host's limit.
     limited = threading.Event()
+    # A host without usable GraphQL blobs is read file by file for the rest of the scan.
+    graphql_off = threading.Event()
 
-    def download(entry):
+    def received(path, mode, size, data):
+        if len(data) > MAX_FILE:
+            raise SourceError(
+                f"Selected source {path} exceeds the 512 KiB file limit; no score is available."
+            )
+        if size is not None and len(data) != size:
+            raise SourceError(
+                "A remote source does not match its listed size; no score is available."
+            )
+        return path, decode(data), mode, len(data), None
+
+    def download(entry, data=None):
         path, oid, mode, size = entry
         budget.check()
         if limited.is_set():
             return path, None, mode, 0, {"reason": "API rate limit"}
+        if data is not None:
+            if len(data) > MAX_FILE:
+                return path, None, mode, 0, {"reason": "oversized"}
+            return received(path, mode, size, data)
         if host == "github.com" and not authenticated:
             url = f"https://raw.githubusercontent.com/{project}/{revision}/{quote(path, safe='/')}"
         elif host == "github.com":
@@ -217,16 +299,35 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
                 0,
                 {"reason": "source download failed", "detail": detail},
             )
-        if len(data) > MAX_FILE:
-            raise SourceError(
-                f"Selected source {path} exceeds the 512 KiB file limit; no score is available."
-            )
-        if size is not None and len(data) != size:
-            raise SourceError(
-                "A remote source does not match its listed size; no score is available."
-            )
-        text = decode(data)
-        return path, text, mode, len(data), None
+        return received(path, mode, size, data)
+
+    def download_unit(unit):
+        """Read a batch through GraphQL where possible and the rest singly."""
+        fetched = {}
+        if graphql and not graphql_off.is_set() and not limited.is_set():
+            budget.check()
+            try:
+                fetched = graphql_blobs(host, project, revision, unit, read)
+            except BudgetExceeded:
+                raise
+            except RateLimited as error:
+                limited.set()
+                return [
+                    (path, None, mode, 0, {"reason": "API rate limit", "detail": f"HTTP {error.status}"})
+                    for path, _, mode, _ in unit
+                ]
+            except SourceError:
+                fetched = {}
+            if not fetched:
+                graphql_off.set()
+        results = []
+        for entry in unit:
+            try:
+                results.append(download(entry, fetched.get(entry[0])))
+            except BudgetExceeded:
+                # Keep completed files; unread ones are marked after selection.
+                break
+        return results
 
     files, total = {}, 0
 
@@ -235,22 +336,26 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
         if future.cancelled():
             return
         try:
-            path, text, mode, size, error = future.result()
+            results = future.result()
         except BudgetExceeded:
             return
-        if total + size > MAX_BYTES:
-            exclusions.append({"file": path, "reason": "source byte limit"})
-        elif error:
-            exclusions.append({"file": path, **error})
-        elif text is None:
-            exclusions.append({"file": path, "reason": "binary or non-UTF-8"})
-        else:
-            files[path] = {"text": text, "executable": mode == "100755"}
-        total += size
+        for path, text, mode, size, error in results:
+            if total + size > MAX_BYTES:
+                exclusions.append({"file": path, "reason": "source byte limit"})
+            elif error:
+                exclusions.append({"file": path, **error})
+            elif text is None:
+                exclusions.append({"file": path, "reason": "binary or non-UTF-8"})
+            else:
+                files[path] = {"text": text, "executable": mode == "100755"}
+            total += size
+
+    step = GRAPHQL_BATCH if graphql else 1
+    units = [selected[i : i + step] for i in range(0, len(selected), step)]
 
     # Keep only a bounded number of active and queued requests.
     with ThreadPoolExecutor(max_workers=MAX_PARALLEL) as pool:
-        pending, remaining = {}, iter(selected)
+        pending, remaining = {}, iter(units)
         try:
             while True:
                 budget.check()
@@ -260,13 +365,13 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
                     entry = next(remaining, None)
                     if entry is None:
                         break
-                    pending[pool.submit(download, entry)] = entry
+                    pending[pool.submit(download_unit, entry)] = entry
                 if not pending:
                     break
                 done, _ = wait(
                     pending, timeout=budget.remaining(), return_when=FIRST_COMPLETED
                 )
-                for future in sorted(done, key=lambda item: pending[item][0]):
+                for future in sorted(done, key=lambda item: pending[item][0][0]):
                     pending.pop(future)
                     retain(future)
                 if not done:
@@ -278,7 +383,7 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
                 future.cancel()
     # The executor waits for active bounded requests to settle. Retain any
     # successful completions from that interval as well, even at the deadline.
-    for future in sorted(pending, key=lambda item: pending[item][0]):
+    for future in sorted(pending, key=lambda item: pending[item][0][0]):
         retain(future)
     recorded = set(files) | {row["file"] for row in exclusions}
     for path, _, _, _ in selected:
