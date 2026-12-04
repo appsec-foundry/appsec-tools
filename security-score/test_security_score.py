@@ -4681,6 +4681,31 @@ class RemoteTests(unittest.TestCase):
             overall.check()
             self.assertEqual(overall.remaining(), 17)
 
+    def test_rate_limit_stops_further_source_downloads(self):
+        entries = [
+            {"path": f"app-{i}.py", "id": "b" * 40, "type": "blob", "mode": "100644"}
+            for i in range(10)
+        ]
+        read = mock.Mock(
+            side_effect=[
+                json.dumps(entries).encode(),
+                b"x",
+                remote.RateLimited("GitLab API rate limit reached (HTTP 429).", 429),
+            ]
+        )
+        with mock.patch.object(remote_sources, "MAX_PARALLEL", 1):
+            files, exclusions = remote_sources.select_files(
+                "gitlab.com", "group/project", "a" * 40, sources.Budget(), read
+            )
+        self.assertEqual(list(files), ["app-0.py"])
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(
+            exclusions[0],
+            {"file": "app-1.py", "reason": "API rate limit", "detail": "HTTP 429"},
+        )
+        self.assertEqual(len(exclusions), 9)
+        self.assertTrue(all(row["reason"] == "API rate limit" for row in exclusions))
+
     def test_deadline_retains_completed_requests_and_marks_unfetched_files(self):
         budget = sources.Budget()
         entries = [self.entry(f"app-{i}.py", size=1) for i in range(3)]

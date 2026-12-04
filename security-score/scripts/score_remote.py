@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from score_core import RULES
-from score_sources import RemoteError, SourceError
+from score_sources import RateLimited, RemoteError, SourceError
 from score_remote_sources import select_files
 
 
@@ -264,10 +264,6 @@ def proxy_tunnel(raw_socket, proxy, target, port, budget):
         deadline.cancel()
         deadline.join()
         tunnel.sock = None
-
-
-class RateLimited(RemoteError):
-    pass
 
 
 def header_number(headers, name):

@@ -206,8 +206,11 @@ with everything else on that address. A scan uses three or four of them, because
 files come from `raw.githubusercontent.com`, which does not count; `--details` adds
 two for commits and branches. A token raises the limit to 5,000 per hour. For a
 public repository it goes only to the API; file downloads stay on the raw host
-without the token. A private repository uses one API request per file. When a
-limit is reached, the error says how long to wait.
+without the token. A private GitHub repository and every GitLab repository use
+one API request per selected file, so large GitLab repositories can reach the
+host limit. When metadata requests reach a limit, the error says how long to
+wait. When a file download reaches it, the scan sends no further file requests
+and reports the remaining files as `API rate limit` in the coverage.
 
 `--token-env NAME` selects a token explicitly and uses it from the first request,
 overriding any automatic configuration. The variable name is arbitrary, such as

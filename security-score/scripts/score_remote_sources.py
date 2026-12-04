@@ -3,6 +3,7 @@
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import json
 import re
+import threading
 from urllib.parse import quote
 
 from score_core import supported
@@ -12,6 +13,7 @@ from score_sources import (
     MAX_FILE,
     MAX_FILES,
     BudgetExceeded,
+    RateLimited,
     RemoteError,
     SourceError,
     decode,
@@ -170,9 +172,15 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
         kept.append(entry)
     selected = kept
 
+    # One rate-limit response stops further downloads: every later request
+    # would be rejected as well and only prolongs the host's limit.
+    limited = threading.Event()
+
     def download(entry):
         path, oid, mode, size = entry
         budget.check()
+        if limited.is_set():
+            return path, None, mode, 0, {"reason": "API rate limit"}
         if host == "github.com" and not authenticated:
             url = f"https://raw.githubusercontent.com/{project}/{revision}/{quote(path, safe='/')}"
         elif host == "github.com":
@@ -183,6 +191,15 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
             data = read(url, limit=MAX_FILE, accept="application/vnd.github.raw+json")
         except BudgetExceeded:
             raise
+        except RateLimited as error:
+            limited.set()
+            return (
+                path,
+                None,
+                mode,
+                0,
+                {"reason": "API rate limit", "detail": f"HTTP {error.status}"},
+            )
         except SourceError as error:
             # A failed individual request does not invalidate other pinned
             # sources. Do not expose raw network diagnostics in the result.
@@ -237,7 +254,7 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
         try:
             while True:
                 budget.check()
-                if total >= MAX_BYTES:
+                if total >= MAX_BYTES or limited.is_set():
                     break
                 while len(pending) < MAX_PARALLEL:
                     entry = next(remaining, None)
@@ -271,6 +288,8 @@ def select_files(host, project, revision, budget, read, *, authenticated=False):
                     "file": path,
                     "reason": "source byte limit"
                     if total >= MAX_BYTES
+                    else "API rate limit"
+                    if limited.is_set()
                     else "source time budget",
                 }
             )
