@@ -63,6 +63,10 @@ class RemoteError(SourceError):
         self.status = status
 
 
+class RateLimited(RemoteError):
+    pass
+
+
 class Budget:
     def __init__(self, seconds=60):
         self.deadline = time.monotonic() + seconds
