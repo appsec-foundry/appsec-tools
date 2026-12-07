@@ -45,12 +45,12 @@ criterion. Review hints deduct `review_weight` (0.5) times their severity
 deduction and impose no severity cap; a confirmed finding of the same criterion
 and location takes precedence. A value with gaps is labelled **partial** and is
 indicative only: more evidence or a resolved review hint could change it. A value
-below 60 from scored deductions alone is conclusive and carries no label; one that
-needs review hints to fall below 60 stays partial. An area with only unresolved
+below 70 from scored deductions alone is conclusive and carries no label; one that
+needs review hints to fall below 70 stays partial. An area with only unresolved
 checks or required-review gaps stays **Not assessed**. For example, one
 explicitly disabled certificate-validation check gives Deployment
-**59/100 · Bad · limited evidence**, and one Spring Boot Actuator `*` exposure
-gives Deployment **88/100 · Good, partial**, while other areas can remain
+**69/100 · Needs improvement · limited evidence**, and one Spring Boot Actuator `*` exposure
+gives Deployment **92/100 · Very good, partial**, while other areas can remain
 **Not assessed**. Incomplete processing is identified separately and
 keeps exit status 1. Known findings are never converted into a successful scan.
 The assessment is best effort: a single file that cannot be parsed or is not
@@ -62,7 +62,7 @@ legacy score still require every file.
 Application source in a language without rules, such as Ruby, PHP, C#, Scala,
 Groovy or JSP, leaves Architecture, Identity and Data with an unresolved
 source-coverage gap: any value there is partial unless scored deductions alone
-put it below 60. `--details` names these
+put it below 70. `--details` names these
 files by language. Shell and PowerShell scripts do not count as application source.
 
 ## Context-sensitive observations
@@ -70,7 +70,7 @@ files by language. Shell and PowerShell scripts do not count as application sour
 - Python `eval('1 + 1')` establishes no external input and adds no deduction.
   `eval(input())` establishes an interactive-input-to-execution flow and deducts
   as high severity. `eval(payload)` remains a review hint until input trust is known;
-  it deducts 20.5 points (Data **80/100**, partial).
+  it deducts 12.5 points (Data **88/100**, partial).
 - Other unresolved execution, SQL, deserialization and output candidates retain
   their locations as review hints. The supported boundary patterns below are
   deliberately narrower than general whole-program taint analysis.
@@ -88,8 +88,11 @@ These decisions do not change the legacy catalog's detection results.
 ## Calculation
 
 Each area starts at 100 once sufficient evidence exists. The editable deductions
-are low **3**, medium **12**, high **41**, and critical **61**. High severity caps
-an area at **59**; critical caps it at **39**. Low and medium have no extra cap.
+are low **2**, medium **8**, high **25**, and critical **50**. High severity caps
+an area at **69** (Needs improvement); critical caps it at **49** (Very bad). Low
+and medium have no extra cap. A single finding of high or lower severity therefore
+never gives Very bad on its own; several independent weaknesses or one critical
+finding do. The policy validator rejects values that break this.
 
 Detections of the same criterion at the same file and location share one
 deduction, even across domains; the most specific owner retains all detector IDs.
@@ -99,8 +102,10 @@ Locations cannot establish whether two distant observations share a deeper root
 cause; such relationships are not silently guessed.
 
 Within one criterion, sort independent locations by severity, then location.
-The first deducts its full weight, the second half its weight, the third a third,
-and so on. Different criteria add their deductions. Subtract from 100, apply the
+The first deducts its full weight, the second half its weight, the third a
+quarter, and so on, so one criterion deducts at most twice its full weight: a
+pattern repeated across a large repository counts, but cannot alone exhaust an
+area (since subscore policy version 7; earlier versions used 1/2, 1/3, …). Different criteria add their deductions. Subtract from 100, apply the
 strictest severity cap and a floor of zero, then round once to the nearest whole
 point, with halves rounded up. Exact rational arithmetic avoids cumulative
 rounding differences. `--details` summarizes grouped point deductions. JSON/YAML retain the numerator
@@ -108,14 +113,17 @@ and divisor for every contribution.
 
 | Comparison case | Calculated index | Expected relationship |
 | --- | ---: | --- |
-| One low weakness, with sufficient control evidence | 97 | Small weaknesses do not force an eleven-point drop. |
-| One medium weakness, with sufficient control evidence | 88 | No unexplained cap at 79. |
-| Two independent medium weaknesses in one criterion | 82 | Fixing either visibly improves the result. |
-| One high weakness | 59 | Unrelated strengths cannot yield a favorable verdict. |
-| Two independent high weaknesses in one criterion | 39 | Broader repetition worsens the assessment. |
-| Three / four independent high weaknesses in one criterion | 25 / 15 | Contributions continue beyond three occurrences. |
-| PY-TLS and PY-TLS-CONTEXT on one assignment | 59 | Overlapping detections count once. |
-| One high weakness in each of two areas | Both 59 | Both affected areas remain visible, without a numeric average. |
+| One low weakness, with sufficient control evidence | 98 | Small weaknesses do not force a large drop. |
+| One medium weakness, with sufficient control evidence | 92 | No unexplained cap. |
+| Two independent medium weaknesses in one criterion | 88 | Fixing either visibly improves the result. |
+| One high weakness | 69 | Unfavorable, but one finding is not Bad or Very bad. |
+| One high and one medium weakness in different criteria | 67 | Different weaknesses add up. |
+| Two high weaknesses in different criteria | 50 | Several serious weaknesses give Bad. |
+| Three high weaknesses in different criteria | 25 | Broad weaknesses give Very bad. |
+| Two / three / four high weaknesses in one criterion | 63 / 56 / 53 | Repetition worsens the result, bounded at 50. |
+| PY-TLS and PY-TLS-CONTEXT on one assignment | 69 | Overlapping detections count once. |
+| One high weakness in each of two areas | Both 69 | Both affected areas remain visible, without a numeric average. |
+| One critical weakness | 49 | Critical severity alone gives Very bad. |
 
 These are documented, example-calibrated policy values, not measured attack
 probabilities or an empirically validated risk scale. An area without any evidence
@@ -133,8 +141,8 @@ cannot cancel them.
 | 0–49 | Very bad |
 
 The overall verdict takes the lowest rated area, with its main reason. It is
-conclusive, for example `59/100 (Bad)`, when all applicable areas have a complete
-basis or when that area falls below 60 from scored deductions alone. Otherwise it
+conclusive, for example `69/100 (Needs improvement)`, when all applicable areas have a complete
+basis or when that area falls below 70 from scored deductions alone. Otherwise it
 is a partial overall number, such as `88/100 (Good, partial)`, with
 `overall.partial: true` and the number of rated areas in the reason. Only when no
 area has any evidence is the overall result Not assessed.
@@ -264,8 +272,8 @@ windows; arbitrary call chains and nested callback flows remain outside scope.
 
 | Example | Architecture result | Meaning |
 | --- | ---: | --- |
-| One direct HTTP input embedded in SQL | 59 (Bad) | A concrete data-access boundary weakness is sufficient for a negative assessment. |
-| Two independent unsafe request-to-query locations | 39 (Very bad) | Both locations contribute; generic SQL detections are not counted again. |
+| One direct HTTP input embedded in SQL | 69 (Needs improvement) | A concrete data-access boundary weakness is sufficient for an unfavorable assessment. |
+| Two independent unsafe request-to-query locations | 63 (Needs improvement) | Both locations contribute; generic SQL detections are not counted again. |
 | One parameter-bound HTTP query | 100, partial | One supported criterion gives an indication but no complete positive basis. |
 | Explicit independent container isolation and privilege restrictions | 100 for supported static criteria | Wider architecture limitations remain separate and visible in structured output. |
 | Framework/database inventory alone | Not assessed | Presence is not control evidence. |

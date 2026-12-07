@@ -22,7 +22,7 @@ Tests pin the exact behavior.
   chain, including GitLab CI. Terraform stays a narrow set; a full policy catalog is
   left to dedicated tools.
 
-- **REQ-03 — Compact score and detailed overview.** For repository assessments, show only the overall 0–100 score and its plain-language rating by default. Use the lowest rated subscore as the overall score; serious weaknesses must limit the result. An uncertain number is preferred to none: label it partial unless all applicable areas have a complete basis or confirmed deductions alone put it below 60. Review hints deduct a reduced, centrally configured share without a severity cap and never make a value conclusive. Only when no area has any evidence is the overall result Not assessed. With `--details`, show the area subscores, evidence and calculation in a clear, colored overview with bars, and include the tool version. Changes retain a separate security-relevance assessment without a numeric score.
+- **REQ-03 — Compact score and detailed overview.** For repository assessments, show only the overall 0–100 score and its plain-language rating by default. Use the lowest rated subscore as the overall score; serious weaknesses must limit the result, but the score is an indication of repository security: a single finding of high or lower severity must not alone give the lowest rating, and a large repository must not score worse merely for repeating one pattern. An uncertain number is preferred to none: label it partial unless all applicable areas have a complete basis or confirmed deductions alone make it unfavorable (below 70). Review hints deduct a reduced, centrally configured share without a severity cap and never make a value conclusive. Only when no area has any evidence is the overall result Not assessed. With `--details`, show the area subscores, evidence and calculation in a clear, colored overview with bars, and include the tool version. Changes retain a separate security-relevance assessment without a numeric score.
 
 - **REQ-04 — Evidence and limits.** Distinguish findings, supported controls, unknowns and exclusions, and report coverage and incomplete checks separately from ratings. Leave areas without any evidence unassessed; a scored finding, a review hint or a recognized control rates an area despite wider gaps, labelled partial where those gaps could change it. Application source in a language without rules leaves the application areas limited instead of being ignored; shell scripts do not. Unlabelled positive ratings require evidence of effective protection; a partial number does not establish it. Technology presence, high scores and absence of findings do not establish safety, and missing evidence does not establish low change relevance.
 
@@ -31,7 +31,7 @@ Tests pin the exact behavior.
 - **REQ-06 — Analyzer only on request.** AppSec Analyzer is used only when selected
   explicitly. The internal engine stays the default, even when Analyzer is installed.
 
-- **REQ-07 — Explainable calculation.** Publish understandable, manually reproducible criteria and calculations, centrally editable scoring values, and comparison examples. Count each underlying weakness once, and prevent unrelated strengths from offsetting serious weaknesses. Detailed output explains the subscores, decisive evidence and gaps.
+- **REQ-07 — Explainable calculation.** Publish understandable, manually reproducible criteria and calculations, centrally editable scoring values, and comparison examples. Count each underlying weakness once, bound repeated locations of one criterion, let independent weaknesses add up, and prevent unrelated strengths from offsetting serious weaknesses. Detailed output explains the subscores, decisive evidence and gaps.
 
 - **REQ-08 — Console and structured output.** Repository scans show only the overall score and plain-language rating by default; `--details` adds the colored overview, bars, evidence and tool version. JSON/YAML preserve the structured evidence. `--quiet` retains numeric output; all modes preserve actual completion status, keep progress on stderr, and prevent terminal-control injection. Detailed output includes elapsed time as observational metadata only.
 
@@ -162,7 +162,8 @@ Tests pin the exact behavior.
   supply-chain controls only when the build does not relax them.
 
 - **REQ-32 — Score scope and large repositories.** A repository score reads
-  application sources, declarations and deployment files, not tests and examples,
-  so that it indicates the security of what runs. Limits bound the sources read,
+  application sources, declarations and deployment files, not tests, examples or
+  bundled third-party code such as minified libraries, so that it indicates the
+  security of what the repository itself runs. Limits bound the sources read,
   not the files listed: when a repository exceeds them, the highest-priority
   sources are scored and the unread rest is reported, instead of no score.

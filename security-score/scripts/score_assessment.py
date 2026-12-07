@@ -55,8 +55,15 @@ def validate_policy():
     for owner, owned in CONFIG.get("location_owners", {}).items():
         if owner not in RULES or any(rule not in RULES for rule in owned):
             raise ValueError("Location owners must name catalog rules")
-    if CONFIG["caps"]["high"] >= bands[3][0] or CONFIG["caps"]["critical"] >= bands[4][0]:
+    if CONFIG["caps"]["high"] >= bands[2][0] or CONFIG["caps"]["critical"] >= bands[4][0]:
         raise ValueError("Serious weaknesses must limit the verdict")
+    if any(min(CONFIG["caps"][s], 100 - CONFIG["deductions"][s]) < bands[4][0] for s in SEVERITIES[1:]):
+        raise ValueError("A single non-critical weakness must not give the lowest rating")
+
+
+def unfavorable():
+    """Values below the "OK" band are unfavorable; confirmed ones are conclusive."""
+    return CONFIG["ratings"][2][0]
 
 
 def rating(value):
@@ -130,7 +137,9 @@ class Context:
 
 
 def deductions(issues):
-    """Same criterion: full deduction, then 1/2, 1/3, ...; no three-hit cutoff.
+    """Same criterion: full deduction, then 1/2, 1/4, ...; bounded at twice the
+    first, so repetition of one pattern in a large repository cannot alone
+    exhaust an area; different criteria still add up.
 
     Review hints deduct the configured share of their severity and impose no
     severity cap: they indicate, but do not establish, a weakness.
@@ -148,9 +157,10 @@ def deductions(issues):
                 points *= weight
             else:
                 cap = min(cap, CONFIG["caps"][entry["severity"]])
-            total += points / index
+            divisor = 2 ** (index - 1)
+            total += points / divisor
             shown = int(points) if points.denominator == 1 else round(float(points), 3)
-            rows.append({**entry, "points": shown, "divisor": index, "deduction": round(float(points / index), 3)})
+            rows.append({**entry, "points": shown, "divisor": divisor, "deduction": round(float(points / divisor), 3)})
     # Round once, half upwards, using exact rational arithmetic.
     value = max(Fraction(0), min(Fraction(cap), 100 - total))
     rounded = (2 * value.numerator + value.denominator) // (2 * value.denominator)
@@ -359,7 +369,7 @@ def assess(result, files, budget):
             "coverage": "limited" if gaps[name] else "assessed static criteria",
             # Confirmed findings below the threshold are conclusive; any other value
             # with gaps is indicative, as unconfirmed evidence could move it.
-            "partial": assessable and bool(gaps[name]) and confirmed_value >= CONFIG["ratings"][3][0],
+            "partial": assessable and bool(gaps[name]) and confirmed_value >= unfavorable(),
             "controls": sorted(observed[name]), "gaps": sorted(gaps[name]),
             "breakdown": breakdown, "severity_cap": cap, "independent_weaknesses": len(entries),
             "limitations": list(domain.get("limitations", [])),
@@ -371,7 +381,7 @@ def assess(result, files, budget):
         # complete basis or when confirmed findings alone put it below the threshold.
         worst = min(assessed, key=lambda s: s["score"])
         overall = {"rating": worst["rating"], "reason": f"{worst['title']}: {worst['reason']}"}
-        if worst["partial"] or (worst["score"] >= CONFIG["ratings"][3][0] and not complete_basis):
+        if worst["partial"] or (worst["score"] >= unfavorable() and not complete_basis):
             overall["partial"] = True
             overall["reason"] = f"{overall['reason'].rstrip('.')} ({'; '.join(partial_causes(subscores))})."
     else:

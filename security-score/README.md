@@ -1,7 +1,7 @@
 # Security Score
 
 Reports a repository security score and plain-language rating in one line, such
-as `59/100 (Bad)`. `--details` shows a colored overview with bars, grouped findings,
+as `69/100 (Needs improvement)`. `--details` shows a colored overview with bars, grouped findings,
 evidence coverage and the tool version. Its areas are Architecture & isolation,
 Identity & access, Data & processing, Dependencies & supply chain, Deployment
 & operations, and AI & agents. An area without any evidence stays Not assessed;
@@ -26,7 +26,7 @@ pipx install "git+https://github.com/appsec-foundry/appsec-tools.git#subdirector
 
 ```console
 $ security-score /path/to/repository
-59/100 (Bad)
+69/100 (Needs improvement)
 
 $ security-score /path/to/repository --commit HEAD
 Security relevance: high · 0 introduced, 0 worsened findings
@@ -41,8 +41,10 @@ has any evidence: a finding, a review hint or a recognized control. Review hints
 such as concatenated SQL whose input source is unknown, deduct half the points of
 a confirmed finding. Unless every applicable area has complete evidence, the number
 is indicative and marked `partial` (`88/100 (Good, partial)`): more evidence could
-change it. Values below 60 from confirmed findings alone are conclusive and carry
-no partial label. Only a repository with no evidence in any area gives Not
+change it. Values below 70 from confirmed findings alone are conclusive and carry
+no partial label. One finding of high severity or lower never gives Very bad on its
+own, and repeating the same weakness in many files counts for at most twice one
+occurrence; several different weaknesses add up. Only a repository with no evidence in any area gives Not
 assessed. Incomplete processing retains a nonzero exit status; details and
 structured output explain coverage. `security-score --version` explicitly shows the version and source commit.
 JSON/YAML contain no text banner; `--quiet` remains numeric. Use `--legacy-score`
@@ -87,15 +89,15 @@ security-score /path/to/repository --json
 ```
 
 For a fixture with one explicitly disabled certificate check, Deployment is
-`59/100 · Bad · limited evidence`; other areas without evidence stay Not assessed.
-The compact output is `59/100 (Bad)`; details name certificate validation as the reason.
+`69/100 · Needs improvement · limited evidence`; other areas without evidence stay Not assessed.
+The compact output is `69/100 (Needs improvement)`; details name certificate validation as the reason.
 
 A Spring Boot fixture whose only finding is `management.endpoints.web.exposure.include=*`
-shows `88/100 (Good, partial)`; details list the SPRING-EXPOSURE deduction under
+shows `92/100 (Very good, partial)`; details list the SPRING-EXPOSURE deduction under
 Deployment and leave the other areas Not assessed. A Java file whose only
-observation is SQL built by concatenation shows `80/100 (Good, partial)`: the
-JVM-SQL review hint deducts 20.5 points under Data. If the concatenated value is a
-Spring `@RequestParam` in the same method, the result is `59/100 (Bad)`: the flow
+observation is SQL built by concatenation shows `88/100 (Good, partial)`: the
+JVM-SQL review hint deducts 12.5 points under Data. If the concatenated value is a
+Spring `@RequestParam` in the same method, the result is `69/100 (Needs improvement)`: the flow
 is a confirmed Architecture finding.
 
 Java and Kotlin checks cover JDBC, JPA, JdbcTemplate, MyBatis and Spring Data
@@ -148,13 +150,13 @@ servers, bypassed confirmations, broad permission rules and missing sandboxes:
 $ security-score /path/to/ai-app --details
 ...
 AI & agents                    0/100  ░░░░░░░░░░  Very bad
-  HIGH      Committed permission rule pre-approves shell or unrestricted writes (-41.0 points)
+  HIGH      Committed permission rule pre-approves shell or unrestricted writes (-25.0 points)
             AI-AGENT-PERMISSIONS · .claude/settings.json:1
-  HIGH      Remote MCP server uses an unencrypted connection (-41.0 points)
+  HIGH      Remote MCP server uses an unencrypted connection (-25.0 points)
             AI-MCP-TRANSPORT · .mcp.json:4
-  HIGH      Model output reaches code, shell or SQL execution (-41.0 points)
+  HIGH      Model output reaches code, shell or SQL execution (-25.0 points)
             AI-OUTPUT-EXEC, JS-EVAL · src/chat.js:8
-  +4 more finding types (-77.0 points).
+  +4 more finding types (-49.0 points).
   AI profile:
     Model           not resolved
     API             OpenAI-compatible
@@ -296,7 +298,8 @@ for a partial result.
   Go. Source in other languages, such as Ruby, PHP, C#, Scala, Groovy or JSP, is
   not analyzed and keeps Architecture, Identity and Data limited; `--details`
   names these files by language. Shell scripts do not limit the result.
-- Tests and examples are not read for a repository score. Very large
+- Tests, examples, minified bundles and `third_party/` code are not read for a
+  repository score. Very large
   repositories are scored from a prioritized sample of up to 3,000 sources
   (20 MiB); the rest is reported as unread.
 - Secrets are found by fixed prefix or file name. A generic key or password in

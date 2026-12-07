@@ -11,7 +11,8 @@ from score_style import Style, safe
 # Exclusion reasons that are the score's scope, not a gap in what was read.
 OUT_OF_SCOPE = "excluded or unsupported"
 TESTS_OR_EXAMPLES = "test or example"
-SCOPE_REASONS = frozenset({OUT_OF_SCOPE, TESTS_OR_EXAMPLES})
+THIRD_PARTY = "minified or third-party bundle"
+SCOPE_REASONS = frozenset({OUT_OF_SCOPE, TESTS_OR_EXAMPLES, THIRD_PARTY})
 
 
 def container_build_file(name):
@@ -36,7 +37,9 @@ def origin(path):
     lowered = {part.lower() for part in layout}
     if path == "repository-host":
         return "repository-host"
-    if lowered & {"test", "tests", "__tests__", "spec", "specs", "cypress"} or any(
+    if lowered & {"test", "tests", "__tests__", "spec", "specs", "cypress", "e2e", "testhelpers", "testutil", "testutils"} or any(
+        part.startswith(("test-", "test_", "tests-", "tests_")) for part in lowered
+    ) or any(
         token in name for token in (".spec.", ".test.")
     ) or name.endswith("_test.go"):
         return "tests"

@@ -995,7 +995,12 @@ def applies(rule, path):
     if kind in {"host", "path", "dependency-lock"}:
         return False
     if kind == "secret-token":
-        return True
+        # Secret-scanner allowlists list known test or revoked values on purpose.
+        name = Path(path).name.lower()
+        return not (
+            name.startswith(".secretlintrc")
+            or name in {".gitleaks.toml", ".gitleaksignore", ".secrets.baseline", ".trufflehogignore"}
+        )
     if kind in {
         "ci-script",
         "gitlab-image",

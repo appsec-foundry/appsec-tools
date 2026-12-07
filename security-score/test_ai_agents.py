@@ -485,7 +485,7 @@ class AreaAssessmentTests(unittest.TestCase):
         result = json.loads(output)
         ai = area(result, "ai")
         self.assertEqual((ai["applicable"], ai["score"], ai["rating"], ai["gaps"]), (False, None, "Not applicable", []))
-        self.assertEqual(result["overall"]["rating"], "Bad")
+        self.assertEqual(result["overall"]["rating"], "Needs improvement")
         self.assertEqual(result["scoring_policy"], "area-subscores")
         self.assertEqual(status, 2)
 
@@ -514,9 +514,9 @@ class AreaAssessmentTests(unittest.TestCase):
         result = json.loads(output)
         ai = area(result, "ai")
         self.assertEqual([(row["rules"], row["line"]) for row in ai["breakdown"]], [(["AI-OUTPUT-EXEC", "JS-EVAL"], 5)])
-        self.assertEqual((ai["score"], ai["rating"]), (59, "Bad"))
+        self.assertEqual((ai["score"], ai["rating"]), (69, "Needs improvement"))
         self.assertFalse([hint for hint in result["review_hints"] if hint["line"] == 5])
-        self.assertEqual(result["overall"]["rating"], "Bad")
+        self.assertEqual(result["overall"]["rating"], "Needs improvement")
 
     def test_recognized_token_in_mcp_config_deducts_once(self):
         token = "ghp_" + "0123456789abcdefghijABCDEFGHIJ012345"
@@ -550,7 +550,7 @@ class AreaAssessmentTests(unittest.TestCase):
             "agent.js": OPENAI_JS + "const r = await client.chat.completions.create({});\neval(r.output);\n",
         }
         _, output = invoke(files, "--details")
-        self.assertRegex(output, r"(?m)^AI & agents +59/100 ")
+        self.assertRegex(output, r"(?m)^AI & agents +69/100 ")
         self.assertRegex(output, r"(?m)^ +AI SDKs +OpenAI SDK$")
         self.assertIn("AI-OUTPUT-EXEC, JS-EVAL", output)
         _, output = invoke({"app.py": "print(1)\n"}, "--details")

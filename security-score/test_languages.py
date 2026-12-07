@@ -245,9 +245,9 @@ class IntegrationTests(Invocation, unittest.TestCase):
         files = {"src/main/resources/application.properties": "management.endpoints.web.exposure.include=*\n"}
         _, result = self.invoke(files)
         self.assertTrue(result["overall"]["partial"])
-        self.assertEqual(self.area(result, "deployment")["score"], 88)
+        self.assertEqual(self.area(result, "deployment")["score"], 92)
         self.assertTrue(self.area(result, "deployment")["partial"])
-        self.assertEqual(score.render(result), "88/100 (Good, partial)")
+        self.assertEqual(score.render(result), "92/100 (Very good, partial)")
         self.assertIn("1 of 5 areas rated", result["overall"]["reason"])
 
     def test_spring_security_misconfiguration_rates_identity(self):
@@ -258,9 +258,9 @@ class IntegrationTests(Invocation, unittest.TestCase):
         )
         _, result = self.invoke({"src/main/java/app/S.java": config})
         identity = self.area(result, "identity")
-        self.assertEqual(identity["score"], 76)
+        self.assertEqual(identity["score"], 84)
         self.assertEqual({row["rule"] for row in identity["breakdown"]}, {"SPRING-AUTHZ", "SPRING-CSRF"})
-        self.assertEqual(score.render(result), "76/100 (OK, partial)")
+        self.assertEqual(score.render(result), "84/100 (Good, partial)")
 
     def test_literal_values_never_enter_the_result(self):
         marker = "SYNTHETIC_PRIVATE_VALUE"

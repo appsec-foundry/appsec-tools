@@ -88,10 +88,10 @@ class ScoreTests(unittest.TestCase):
                 for area in ("Architecture & isolation", "Identity & access", "Data & processing",
                              "Dependencies & supply chain", "Deployment & operations"):
                     self.assertIn(area, output.getvalue())
-                self.assertIn("59/100 (Bad)", output.getvalue())
+                self.assertIn("69/100 (Needs improvement)", output.getvalue())
                 self.assertEqual(output.getvalue().count("Duration:"), 1)
             else:
-                expected = "59/100 (E)\n" if "--legacy-score" in flags else "59/100 (Bad)\n"
+                expected = "59/100 (E)\n" if "--legacy-score" in flags else "69/100 (Needs improvement)\n"
                 self.assertEqual(output.getvalue(), expected)
 
     def test_deep_python_parser_failure_keeps_other_files_and_reports_location(self):
@@ -306,6 +306,33 @@ class ScoreTests(unittest.TestCase):
         )
         self.assertTrue(
             all(group["observed_score"] == 59 for group in result["origin_groups"])
+        )
+
+    def test_bundled_third_party_code_and_test_environments_stay_out_of_the_score(self):
+        for path in (
+            "app.py",
+            "public/libs/editor/editor.min.js",
+            "third_party/lib/helper.py",
+            "scripts/test-environments/oidc/app.py",
+            "pkg/testhelpers/server.py",
+        ):
+            self.write(path, "eval(payload)\n")
+        _, result, _ = self.invoke()
+        self.assertEqual({row["file"] for row in result["findings"]}, {"app.py"})
+        reasons = {row["file"]: row["reason"] for row in result["exclusions"]}
+        self.assertEqual(reasons["public/libs/editor/editor.min.js"], "minified or third-party bundle")
+        self.assertEqual(reasons["third_party/lib/helper.py"], "minified or third-party bundle")
+        self.assertEqual(reasons["scripts/test-environments/oidc/app.py"], "test or example")
+        self.assertEqual(reasons["pkg/testhelpers/server.py"], "test or example")
+
+    def test_secret_scanner_allowlists_are_not_credential_findings(self):
+        token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        self.write(".secretlintrc.json", '{"allows": ["%s"]}\n' % token)
+        self.write("config.py", 'TOKEN = "%s"\n' % token)
+        _, result, _ = self.invoke()
+        self.assertEqual(
+            [row["file"] for row in result["findings"] if row["rule"] == "SECRET-TOKEN"],
+            ["config.py"],
         )
 
     def test_parse_diagnostics_are_grouped_once_per_file(self):
