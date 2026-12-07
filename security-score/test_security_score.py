@@ -279,6 +279,8 @@ class ScoreTests(unittest.TestCase):
         self.assertIsNone(result["grade"])
 
     def test_origin_hints_do_not_silently_remove_runtime_findings(self):
+        # Tests and examples do not run in production and stay out of a
+        # repository score; every other origin, assets included, is scanned.
         for path in (
             "app.py",
             "tests/test_app.py",
@@ -287,11 +289,17 @@ class ScoreTests(unittest.TestCase):
         ):
             self.write(path, "eval(payload)\n")
         _, result, _ = self.invoke()
-        self.assertEqual(result["score"], 25)
-        self.assertEqual(len(result["findings"]), 4)
+        self.assertEqual(len(result["findings"]), 2)
         self.assertEqual(
-            {row["origin"] for row in result["findings"]},
-            {"source", "tests", "examples", "assets"},
+            {row["origin"] for row in result["findings"]}, {"source", "assets"}
+        )
+        self.assertEqual(
+            {
+                row["file"]
+                for row in result["exclusions"]
+                if row["reason"] == "test or example"
+            },
+            {"tests/test_app.py", "data/static/codefixes/demo.py"},
         )
         self.assertTrue(
             all(row["certainty"] == "static-pattern" for row in result["findings"])
@@ -4997,11 +5005,9 @@ class RemoteTests(unittest.TestCase):
             call.args[0].split("/" + "a" * 40 + "/")[1]
             for call in read.call_args_list[1:]
         ]
-        self.assertEqual(
-            requested, ["package.json", "app.py", "tests/a.py", "assets/a.js"]
-        )
-        self.assertEqual(set(files), set(paths))
-        self.assertEqual(exclusions, [])
+        self.assertEqual(requested, ["package.json", "app.py", "assets/a.js"])
+        self.assertEqual(set(files), {"package.json", "app.py", "assets/a.js"})
+        self.assertEqual(exclusions, [{"file": "tests/a.py", "reason": "test or example"}])
 
     def test_source_http_limits_bound_headers_and_streamed_data(self):
         for length, chunks, succeeds in (
@@ -5609,7 +5615,7 @@ class RemoteTests(unittest.TestCase):
                 "MAX_FILES",
                 1,
                 [self.entry(size=1), self.entry("other.py", size=1)],
-                "repository entry limit",
+                "source file limit",
             ),
             (
                 "MAX_BYTES",

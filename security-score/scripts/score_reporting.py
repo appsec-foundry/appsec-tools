@@ -8,6 +8,12 @@ from score_calculation import CAPS, COUNTED_INSTANCES, WEIGHTS, calculate, has_u
 from score_style import Style, safe
 
 
+# Exclusion reasons that are the score's scope, not a gap in what was read.
+OUT_OF_SCOPE = "excluded or unsupported"
+TESTS_OR_EXAMPLES = "test or example"
+SCOPE_REASONS = frozenset({OUT_OF_SCOPE, TESTS_OR_EXAMPLES})
+
+
 def container_build_file(name):
     """Dockerfile, Dockerfile.<variant>, <variant>.Dockerfile and Containerfile."""
     name = name.lower()
@@ -1095,7 +1101,7 @@ def render_repository(result, summary, style=None):
     ]
     exclusions = {}
     for row in result["exclusions"]:
-        if row["reason"] != "excluded or unsupported":
+        if row["reason"] not in SCOPE_REASONS:
             exclusions.setdefault((row["reason"], row.get("detail")), []).append(
                 row["file"]
             )

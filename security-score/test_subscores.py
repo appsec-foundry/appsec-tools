@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent / "scripts"))
 import score
+import score_sources
 import score_assessment as assessment
 import score_design
 import score_profiles
@@ -381,11 +382,11 @@ app.websocket('/private-events', handler);
 
     def test_unread_files_are_reported_but_leave_the_assessment_best_effort(self):
         # A file the scanner cannot parse (Python 2 here) or does not read (oversized),
-        # in application code or tests, stays visible but does not make the indicative
+        # in application code or assets, stays visible but does not make the indicative
         # assessment incomplete.
         for path, source, notice in (
             ("bad.py", "print 'python 2'\n", "1 file could not be parsed (bad.py)"),
-            ("test/files/decrypt.py", "print 'python 2'\n", "1 file could not be parsed (test/files/decrypt.py)"),
+            ("lib/files/decrypt.py", "print 'python 2'\n", "1 file could not be parsed (lib/files/decrypt.py)"),
             ("assets/three.js", OVERSIZED, "1 source item excluded (assets/three.js)"),
         ):
             with self.subTest(path=path):
@@ -415,6 +416,35 @@ app.websocket('/private-events', handler);
         self.assertTrue(any(row["gaps"] for row in result["subscores"]))
         self.assertTrue(any(row["controls"] for row in result["subscores"]) or result["review_hints"])
         self.assertEqual(json.dumps(result, sort_keys=True), before)
+
+
+class SourceSelectionTests(Invocation, unittest.TestCase):
+    """Large repositories keep a score from a bounded, prioritized sample."""
+
+    def test_unsupported_files_do_not_count_toward_the_file_limit(self):
+        files = {f"docs/page{i}.md": "text\n" for i in range(5)}
+        files["app.py"] = "requests.get(url, verify=False)\n"
+        with patch.object(score_sources, "MAX_FILES", 1):
+            status, result = self.invoke(files)
+        self.assertEqual(status, 2)
+        self.assertEqual(self.area(result, "deployment")["score"], 59)
+        self.assertEqual(result["coverage"]["selection_limits"], {})
+
+    def test_sources_beyond_the_limits_stay_unread_and_are_reported(self):
+        files = {"app.py": "requests.get(url, verify=False)\n", "zz.py": "x = 1\n",
+                 "tests/test_app.py": "eval(payload)\n"}
+        for limit, value, reason in (("MAX_FILES", 1, "source file limit"),
+                                     ("MAX_BYTES", 35, "source byte limit")):
+            with self.subTest(limit=limit), patch.object(score_sources, limit, value):
+                status, result = self.invoke(files)
+                self.assertEqual(status, 2)
+                self.assertNotEqual(result["verdict"], "incomplete")
+                self.assertEqual(self.area(result, "deployment")["score"], 59)
+                self.assertEqual(result["coverage"]["selection_limits"], {reason: 1})
+                self.assertIn({"file": "zz.py", "reason": reason}, result["exclusions"])
+                self.assertIn({"file": "tests/test_app.py", "reason": "test or example"},
+                              result["exclusions"])
+                self.assertEqual(result["findings"][0]["file"], "app.py")
 
 
 class DetailPresentationTests(Invocation, unittest.TestCase):

@@ -9,6 +9,7 @@ import re
 from score_calculation import POLICY, has_unknown
 from score_design import inspect as inspect_design
 from score_boundaries import inspect as inspect_boundaries, request_flows
+from score_reporting import SCOPE_REASONS
 from score_style import safe
 
 
@@ -528,7 +529,7 @@ def render(result, details=False, style=None):
     if errors:
         more = f", +{len(errors) - 1} more" if len(errors) > 1 else ""
         lines += note(style, f"{plural(len(errors), 'file')} could not be parsed ({safe(errors[0]['file'])}{more}).")
-    exclusions = [row for row in result.get("exclusions", []) if row["reason"] != "excluded or unsupported"]
+    exclusions = [row for row in result.get("exclusions", []) if row["reason"] not in SCOPE_REASONS]
     if exclusions:
         more = f", +{len(exclusions) - 1} more" if len(exclusions) > 1 else ""
         lines += note(style, f"{plural(len(exclusions), 'source item')} excluded ({safe(exclusions[0]['file'])}{more}).")

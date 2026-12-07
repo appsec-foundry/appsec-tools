@@ -30,7 +30,7 @@ values and source lines, including port bindings, mount access and unresolved
 declarations. The display changes do not alter scores or JSON/YAML evidence.
 
 AI & agents shows Not applicable when no AI SDK, model call, supported LLM
-configuration declaration or agent configuration is recognized; the overview
+configuration declaration, Compose model server, MCP server or agent configuration is recognized; the overview
 then has no AI SDKs row.
 
 ## Reading legacy `--legacy-score --details`

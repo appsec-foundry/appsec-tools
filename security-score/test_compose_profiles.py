@@ -200,12 +200,12 @@ services:
     def test_details_omit_missing_fields_and_empty_services_without_losing_structured_evidence(self):
         source = ('services:\n  sut:\n    build: .\n    depends_on: [app]\n'
                   '  app:\n    image: bkimminich/juice-shop:latest\n')
-        _, result = self.invoke({'docker-compose.test.yml': source})
+        _, result = self.invoke({'docker-compose.yml': source})
         before = json.dumps(result, sort_keys=True)
         output = render(result, details=True, style=Style('never', 'never'))
         block = output.split('Compose service profiles:', 1)[1].split('Coverage', 1)[0]
         self.assertNotIn('sut (', block)
-        self.assertIn('    docker-compose.test.yml', block)
+        self.assertIn('    docker-compose.yml', block)
         self.assertIn('      app (line 5):', block)
         self.assertIn('bkimminich/juice-shop:latest', block)
         for label in ('Ports', 'Networks', 'Privileges', 'Filesystem', 'Operations'):

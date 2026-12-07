@@ -160,3 +160,9 @@ Tests pin the exact behavior.
   observation at that location; a preceding validation or transformation leaves
   it for review. Gradle dependency locking and verification metadata count as
   supply-chain controls only when the build does not relax them.
+
+- **REQ-32 — Score scope and large repositories.** A repository score reads
+  application sources, declarations and deployment files, not tests and examples,
+  so that it indicates the security of what runs. Limits bound the sources read,
+  not the files listed: when a repository exceeds them, the highest-priority
+  sources are scored and the unread rest is reported, instead of no score.

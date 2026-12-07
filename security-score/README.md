@@ -296,7 +296,9 @@ for a partial result.
   Go. Source in other languages, such as Ruby, PHP, C#, Scala, Groovy or JSP, is
   not analyzed and keeps Architecture, Identity and Data limited; `--details`
   names these files by language. Shell scripts do not limit the result.
-- Findings in test files count like other findings.
+- Tests and examples are not read for a repository score. Very large
+  repositories are scored from a prioritized sample of up to 3,000 sources
+  (20 MiB); the rest is reported as unread.
 - Secrets are found by fixed prefix or file name. A generic key or password in
   source code is not found.
 

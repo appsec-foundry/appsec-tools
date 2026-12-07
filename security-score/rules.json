@@ -2851,7 +2851,7 @@
       "area": "ai",
       "severity": "low",
       "title": "AI SDK, model API or agent configuration recognized",
-      "criteria": "Inventory only. Recognize imports of LLM, agent and MCP SDKs in Python and JavaScript/TypeScript with provider API families, model declarations, selected call options and model-callable tools in those files, package declarations in supported manifests, selected model and endpoint-class declarations in explicit LLM sections of JSON/YAML files under config/ or configs/, and parseable committed agent or MCP configuration. Dynamic values remain unresolved; configuration files are not merged. It makes the AI area applicable, fills the AI profile and never earns score credit.",
+      "criteria": "Inventory only. Recognize imports of LLM, agent and MCP SDKs in Python and JavaScript/TypeScript with provider API families, model declarations, selected call options and model-callable tools in those files, package declarations in supported manifests including Maven, Gradle and go.mod, self-hosted model server images in Compose files, hand-written MCP servers whose source names both the tools/list and tools/call methods, selected model and endpoint-class declarations in explicit LLM sections of JSON/YAML files under config/ or configs/, and parseable committed agent or MCP configuration. Dynamic values remain unresolved; configuration files are not merged. It makes the AI area applicable, fills the AI profile and never earns score credit.",
       "next_action": "Review how model output, tools and agent permissions are constrained.",
       "examples": [
         {
@@ -3927,7 +3927,7 @@
       ]
     }
   ],
-  "rule_version": 16,
+  "rule_version": 17,
   "change_relevance": {
     "version": 8,
     "documentation_extensions": [

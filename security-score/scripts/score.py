@@ -55,6 +55,7 @@ except (
         )
     raise SystemExit(1) from None
 from score_sources import (
+    SCOPE_REASONS,
     Budget,
     SourceError,
     command,
@@ -777,7 +778,7 @@ def run(options):
             # An absent lockfile proves nothing once the file listing was cut short.
             listed = not any(
                 row["file"] == "repository-tree"
-                and row["reason"] != "excluded or unsupported"
+                and row["reason"] not in SCOPE_REASONS
                 for row in exclusions
             )
             if options.details:
@@ -814,7 +815,7 @@ def run(options):
             for side, rows in (("baseline", old_checks), ("proposed", checks))
             for row in rows
         ]
-    unread = [row for row in exclusions if row["reason"] != "excluded or unsupported"]
+    unread = [row for row in exclusions if row["reason"] not in SCOPE_REASONS]
     complete = (
         scan_error is None
         and not any(row.get("error") for row in checks)
@@ -989,7 +990,7 @@ def run(options):
                 Counter(
                     row["reason"]
                     for row in exclusions
-                    if row["reason"] != "excluded or unsupported"
+                    if row["reason"] not in SCOPE_REASONS
                 ).items()
             )
         )

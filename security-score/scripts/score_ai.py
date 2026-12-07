@@ -72,8 +72,32 @@ AI_PACKAGES = {
     ("maven", "org.springframework.ai"): "Spring AI",
     ("maven", "com.openai"): "OpenAI SDK",
     ("maven", "com.anthropic"): "Anthropic SDK",
+    ("maven", "io.modelcontextprotocol"): "MCP SDK",
+    ("go", "github.com/modelcontextprotocol/go-sdk"): "MCP SDK",
+    ("go", "github.com/mark3labs/mcp-go"): "MCP SDK",
+    ("go", "github.com/openai/openai-go"): "OpenAI SDK",
+    ("go", "github.com/sashabaranov/go-openai"): "OpenAI SDK",
+    ("go", "github.com/anthropics/anthropic-sdk-go"): "Anthropic SDK",
+    ("go", "google.golang.org/genai"): "Google Gen AI SDK",
+    ("go", "github.com/ollama/ollama"): "Ollama",
+    ("go", "github.com/tmc/langchaingo"): "LangChain",
 }
-NPM_PREFIXES = {"@langchain/": "LangChain", "@ai-sdk/": "Vercel AI SDK"}
+NPM_PREFIXES = {
+    "@langchain/": "LangChain",
+    "@ai-sdk/": "Vercel AI SDK",
+    "@modelcontextprotocol/": "MCP SDK",
+}
+# Container images of self-hosted model servers, as a Compose service declares them.
+MODEL_SERVER_IMAGE = re.compile(
+    r"""^[ \t]*image[ \t]*:[ \t]*["']?(?:docker\.io/)?(?:library/)?"""
+    r"(ollama/ollama|vllm/vllm-openai|localai/localai|ghcr\.io/huggingface/text-generation-inference"
+    r"|ghcr\.io/ggml-org/llama\.cpp|ghcr\.io/ggerganov/llama\.cpp)(?=[:@\"'\s]|$)",
+    re.M,
+)
+COMPOSE_FILE = re.compile(r"(?:^|/)(?:docker-)?compose[^/]*\.ya?ml$")
+# A server that implements MCP itself answers its JSON-RPC methods; both tool
+# methods together are specific to the protocol.
+MCP_METHODS = (re.compile(r"""["']tools/list["']"""), re.compile(r"""["']tools/call["']"""))
 PYTHON_MODULES = {
     "openai", "anthropic", "google.genai", "google.generativeai", "mistralai",
     "cohere", "ollama", "litellm", "langchain", "langchain_core", "langchain_openai",
@@ -85,6 +109,9 @@ PYTHON_MODULES = {
 def package_name(ecosystem, package):
     """Display name of a recognized AI package, else None."""
     name = AI_PACKAGES.get((ecosystem, package)) or AI_PACKAGES.get((ecosystem, package.split(":")[0]))
+    if name is None and ecosystem == "go":
+        # Major versions are module path suffixes such as /v2.
+        name = AI_PACKAGES.get((ecosystem, re.sub(r"/v\d+$", "", package)))
     if name is None and ecosystem == "npm":
         name = next((value for prefix, value in NPM_PREFIXES.items() if package.startswith(prefix)), None)
     return name
@@ -407,11 +434,47 @@ def manifest_lines(path, text):
             for match in re.finditer(r"""(?:^\s*|["'])([A-Za-z0-9][\w.-]{0,200})""", line):
                 if package_name("python", python_package(match[1])):
                     lines.add(number)
+    elif name == "go.mod":
+        for number, line in enumerate(text.splitlines(), 1):
+            line = line.split("//", 1)[0]
+            match = re.match(r"\s*(?:require\s+)?([\w.~-]+(?:/[\w.~-]+)+)\s+v\S+", line)
+            if match and package_name("go", match[1]):
+                lines.add(number)
     elif name == "pom.xml" or name in GRADLE_BUILD_FILES:
         groups = "|".join(re.escape(group) for ecosystem, group in AI_PACKAGES if ecosystem == "maven")
         for match in re.finditer(rf"(?<![\w.])(?:{groups})(?!\w)", text):
             lines.add(line_at(text, match.start()))
     return sorted(lines)
+
+
+def model_servers(path, text):
+    """Self-hosted model servers that a Compose file deploys."""
+    if not COMPOSE_FILE.search(path):
+        return []
+    return [
+        (line_at(text, match.start()), "satisfied", f"model server: {match[1].rsplit('/', 1)[-1]} (declared)")
+        for match in MODEL_SERVER_IMAGE.finditer(text)
+    ]
+
+
+def mcp_protocol(text):
+    """A hand-written MCP server: the protocol's tool methods as string literals."""
+    found = [pattern.search(text) for pattern in MCP_METHODS]
+    if all(found):
+        return [(line_at(text, found[0].start()), "satisfied", "MCP server protocol")]
+    return []
+
+
+def ai_integration_path(path):
+    """Files beyond Python and JavaScript that can declare an AI integration."""
+    name = PurePosixPath(path).name
+    return (
+        name in {"package.json", "pyproject.toml", "pom.xml", "go.mod"} | GRADLE_BUILD_FILES
+        or (name.startswith("requirements") and name.endswith(".txt"))
+        or PurePosixPath(path).suffix.lower() in {".java", ".kt", ".go"}
+        or bool(COMPOSE_FILE.search(path))
+        or model_config_path(path)
+    )
 
 
 def model_config_path(path):
@@ -1257,15 +1320,20 @@ def observations(path, text, code, tree):
     rows = defaultdict(list)
     if suffix == ".py":
         inventory = python_inventory(tree) if tree is not None else []
+        inventory += mcp_protocol(text)
         if inventory:
             rows.update(python_flows(tree))
     elif suffix in JS_EXTENSIONS:
         code = text if code is None else code
         inventory = js_inventory(text, code)
+        inventory += mcp_protocol(text)
         if inventory:
             rows.update(js_flows(text, code))
+    elif suffix in {".java", ".kt", ".go"}:
+        inventory = mcp_protocol(text)
     else:
         inventory = [(line, "satisfied", "declared package") for line in manifest_lines(path, text)]
         inventory += config_inventory(path, text)
+        inventory += model_servers(path, text)
     rows[INTEGRATION] = inventory
     return rows

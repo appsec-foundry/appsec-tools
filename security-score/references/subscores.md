@@ -143,9 +143,11 @@ Coverage never changes point weights.
 
 ## AI & agents
 
-The area applies when an AI SDK import or declaration, a model call, a supported
-LLM configuration declaration or parseable committed agent or MCP configuration
-is recognized. Otherwise it shows **Not
+The area applies when an AI SDK import or declaration (npm, Python, Maven or Go
+modules, including the MCP SDKs), a model call, a supported LLM configuration
+declaration, a self-hosted model server image in a Compose file, a hand-written
+MCP server (string literals of both `tools/list` and `tools/call`) or parseable
+committed agent or MCP configuration is recognized. Otherwise it shows **Not
 applicable**, carries `applicable: false` in JSON/YAML and does not affect the
 overall verdict. Incomplete processing, a check subset or unresolved source
 coverage never establish absence; the area is then Not assessed.

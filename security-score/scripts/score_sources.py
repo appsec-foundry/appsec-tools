@@ -16,11 +16,23 @@ import time
 import unicodedata
 
 from score_core import change_supported, supported
+from score_reporting import (
+    OUT_OF_SCOPE,
+    SCOPE_REASONS,  # re-exported for callers of the source selection
+    TESTS_OR_EXAMPLES,
+    origin,
+    source_priority,
+)
 
 
+# Files read for a repository score; beyond it, the lowest-priority sources stay
+# unread and are reported as a selection limit instead of failing the scan.
 MAX_FILES = 3000
+# Paths listed from a repository; only paths, so far more than are ever read.
+MAX_ENTRIES = 50000
 MAX_FILE = 524288
 MAX_BYTES = 20 * 1024 * 1024
+
 MAX_PATCH = 4 * 1024 * 1024
 MAX_TOOL = 24 * 1024 * 1024
 EXCLUDED_DIRS = {
@@ -366,12 +378,25 @@ def inventory(root, budget):
                 raise SourceError("Selected source contains a linked directory.")
             for name in names:
                 values.append((Path(parent) / name).relative_to(root).as_posix())
-            if len(values) > MAX_FILES:
-                raise SourceError("Source inventory exceeds the file limit.")
+            if len(values) > MAX_ENTRIES:
+                raise SourceError("Source inventory exceeds the entry limit.")
     paths = sorted({relative(value) for value in values if value})
-    if len(paths) > MAX_FILES:
-        raise SourceError("Source inventory exceeds the file limit.")
+    if len(paths) > MAX_ENTRIES:
+        raise SourceError("Source inventory exceeds the entry limit.")
     return paths
+
+
+def repository_scope(path):
+    """Why a listed path is not read for a repository score; None when it is.
+
+    Tests and examples do not run in production; leaving them out keeps the score an
+    indication of the application and leaves the read limits to its own sources.
+    """
+    if excluded(path) or not supported(path):
+        return OUT_OF_SCOPE
+    if origin(path) in {"tests", "examples"}:
+        return TESTS_OR_EXAMPLES
+    return None
 
 
 def untracked_paths(root, budget):
@@ -409,15 +434,17 @@ def special(root, path):
 def working(root, paths, budget, context=False, untracked=frozenset()):
     files, exclusions = {}, []
     size = 0
+    if not context:
+        return repository_files(root, paths, budget, untracked)
     for path in paths:
         budget.check()
         if (
             excluded(path)
-            or not (change_supported(path) if context else supported(path))
+            or not change_supported(path)
             or (path in untracked and special(root, path))
         ):
             exclusions.append(
-                {"file": label(path), "reason": "excluded or unsupported"}
+                {"file": label(path), "reason": OUT_OF_SCOPE}
             )
             continue
         if not os.path.lexists(root / path):
@@ -432,6 +459,49 @@ def working(root, paths, budget, context=False, untracked=frozenset()):
         size += len(data)
         if size > MAX_BYTES:
             raise SourceError("Selected source exceeds the aggregate byte limit.")
+        files[path] = {"text": text, "executable": executable}
+    return files, exclusions
+
+
+def repository_files(root, paths, budget, untracked=frozenset()):
+    """Working files of a repository score: a bounded, deterministic sample.
+
+    Declarations and application sources are read first; once the file or byte
+    limit is reached, the remaining sources stay unread and are reported.
+    """
+    files, exclusions, candidates = {}, [], []
+    for path in paths:
+        reason = repository_scope(path)
+        if reason is None and path in untracked and special(root, path):
+            reason = OUT_OF_SCOPE
+        if reason:
+            exclusions.append({"file": label(path), "reason": reason})
+        elif os.path.lexists(root / path):  # else a tracked worktree deletion
+            candidates.append(path)
+    size = 0
+    for path in sorted(candidates, key=source_priority):
+        budget.check()
+        if len(files) >= MAX_FILES:
+            exclusions.append({"file": label(path), "reason": "source file limit"})
+            continue
+        try:
+            listed = os.lstat(root / path).st_size
+        except OSError:
+            listed = 0
+        if size + min(listed, MAX_FILE) > MAX_BYTES:
+            exclusions.append({"file": label(path), "reason": "source byte limit"})
+            continue
+        data, reason, executable = regular_read(root, path, budget)
+        text = decode(data) if data is not None else None
+        if text is None:
+            exclusions.append(
+                {"file": label(path), "reason": reason or "binary or non-UTF-8"}
+            )
+            continue
+        if size + len(data) > MAX_BYTES:
+            exclusions.append({"file": label(path), "reason": "source byte limit"})
+            continue
+        size += len(data)
         files[path] = {"text": text, "executable": executable}
     return files, exclusions
 

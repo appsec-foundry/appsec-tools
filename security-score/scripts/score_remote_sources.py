@@ -7,10 +7,10 @@ import re
 import threading
 from urllib.parse import quote
 
-from score_core import supported
 from score_reporting import source_priority
 from score_sources import (
     MAX_BYTES,
+    MAX_ENTRIES,
     MAX_FILE,
     MAX_FILES,
     BudgetExceeded,
@@ -18,8 +18,8 @@ from score_sources import (
     RemoteError,
     SourceError,
     decode,
-    excluded,
     relative,
+    repository_scope,
 )
 
 
@@ -71,8 +71,9 @@ def tree_entries(host, project, revision, budget, read, *, exclusions=None):
             raise SourceError(
                 "Repository file listing is incomplete or truncated; no score is available."
             )
+        # One request lists the whole tree, so its length costs no host requests.
         entries = tree["tree"]
-        if len(entries) > MAX_FILES:
+        if len(entries) > MAX_ENTRIES:
             exclusions.append(
                 {"file": "repository-tree", "reason": "repository entry limit"}
             )
@@ -80,7 +81,7 @@ def tree_entries(host, project, revision, budget, read, *, exclusions=None):
             exclusions.append(
                 {"file": "repository-tree", "reason": "truncated repository listing"}
             )
-        return entries[:MAX_FILES]
+        return entries[:MAX_ENTRIES]
     base = (
         f"https://{host}/api/v4/projects/{quote(project, safe='')}/repository/tree"
     )
@@ -206,8 +207,9 @@ def select_files(
         if mode in {"120000", "160000"}:
             exclusions.append({"file": path, "reason": "link or submodule"})
             continue
-        if excluded(path) or not supported(path):
-            exclusions.append({"file": path, "reason": "excluded or unsupported"})
+        reason = repository_scope(path)
+        if reason:
+            exclusions.append({"file": path, "reason": reason})
             continue
         oid = entry.get("sha") if host == "github.com" else entry.get("id")
         if not isinstance(oid, str) or not re.fullmatch(
@@ -230,6 +232,9 @@ def select_files(
     kept, declared_bytes = [], 0
     for entry in sorted(selected, key=lambda row: source_priority(row[0])):
         path, _, _, size = entry
+        if len(kept) >= MAX_FILES:
+            exclusions.append({"file": path, "reason": "source file limit"})
+            continue
         if size is not None and declared_bytes + size > MAX_BYTES:
             exclusions.append({"file": path, "reason": "source byte limit"})
             continue

@@ -228,6 +228,42 @@ class ModelProfileTests(unittest.TestCase):
         self.assertEqual(sum("model endpoint: loopback HTTP (declared)" == detail for detail in details), 2)
 
 
+class IntegrationRecognitionTests(unittest.TestCase):
+    """AI integrations beyond Python and JavaScript SDK imports make the area applicable."""
+
+    def test_split_mcp_sdk_packages_java_and_go_modules(self):
+        cases = {
+            "package.json": '{"dependencies": {"@modelcontextprotocol/server": "^2.3.1"}}\n',
+            "pom.xml": "<dependency><groupId>io.modelcontextprotocol.sdk</groupId>"
+                       "<artifactId>mcp</artifactId></dependency>\n",
+            "go.mod": "module example\n\nrequire (\n\tgithub.com/mark3labs/mcp-go v0.8.0\n"
+                      "\tgithub.com/openai/openai-go/v2 v2.1.0\n\tgithub.com/gin-gonic/gin v1.9.0\n)\n",
+        }
+        self.assertEqual(sorted(inventory(cases)), [
+            ("go.mod", 4, "declared package"), ("go.mod", 5, "declared package"),
+            ("package.json", 1, "declared package"), ("pom.xml", 1, "declared package"),
+        ])
+
+    def test_compose_model_server_and_hand_written_mcp_server(self):
+        compose = ("services:\n  app:\n    image: example/app:1\n"
+                   "  ollama:\n    image: ollama/ollama:latest\n")
+        server = ('class Mcp { Object handle(String method) { return switch (method) {\n'
+                  '  case "tools/list" -> list();\n  case "tools/call" -> call();\n'
+                  '  default -> null; }; } }\n')
+        self.assertEqual(inventory({"docker-compose.yml": compose, "src/Mcp.java": server}), [
+            ("docker-compose.yml", 5, "model server: ollama (declared)"),
+            ("src/Mcp.java", 2, "MCP server protocol"),
+        ])
+
+    def test_lookalikes_are_not_integrations(self):
+        self.assertEqual(inventory({
+            "docker-compose.yml": "services:\n  web:\n    image: example/ollama-docs:1\n",
+            "values.yaml": "image: ollama/ollama:latest\n",
+            "src/Router.java": 'class R { String p = "tools/list"; }\n',
+            "go.mod": "module example\n\nrequire github.com/gin-gonic/gin v1.9.0\n",
+        }), [])
+
+
 class ModelOutputFlowTests(unittest.TestCase):
     def test_model_output_is_followed_within_its_scope_only(self):
         source = OPENAI_JS + (
