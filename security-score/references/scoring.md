@@ -86,7 +86,7 @@ A complete change analysis exits 0 even when relevance is `unclear`; incomplete 
 
 ## What the scanner checks
 
-The catalog recognizes selected source patterns for Python, JavaScript/TypeScript, frontend frameworks, SQL access, Content Security Policy, debug and TLS settings, JWT verification options, password hashing, cookie and session settings, credentials, dependencies, GitHub and GitLab CI, Dockerfiles, container YAML and Terraform. It also builds an architecture profile from declared packages, Python imports, configuration files and selected code patterns: login (SSO, passwords or both), authentication mechanisms (local passwords, SSO through OIDC/OAuth or SAML, JWT, server sessions), the hash a password reaches, frontend style (single-page app framework or server-side templates), persistence (SQL or document store), how recognized SQL query calls build their text, taken from the PY-SQL and JS-SQL checks, deployment targets, and how CI logs in to a cloud. A password read from a request body counts as local password login. The profile is context only: it awards no points, and `none recognized` does not mean the trait is absent.
+The catalog recognizes selected source patterns for Python, JavaScript/TypeScript, Java, Kotlin, Spring Boot, Go, frontend frameworks, SQL access, Content Security Policy, debug and TLS settings, JWT verification options, password hashing, cookie and session settings, credentials, dependencies, GitHub and GitLab CI, Dockerfiles, container YAML and Terraform. It also builds an architecture profile from declared packages, Python imports, configuration files and selected code patterns: login (SSO, passwords or both), authentication mechanisms (local passwords, SSO through OIDC/OAuth or SAML, JWT, server sessions), the hash a password reaches, frontend style (single-page app framework or server-side templates), persistence (SQL or document store), how recognized SQL query calls build their text, taken from the PY-SQL, JS-SQL, JVM-SQL and GO-SQL checks, deployment targets, and how CI logs in to a cloud. A password read from a request body counts as local password login. The profile is context only: it awards no points, and `none recognized` does not mean the trait is absent.
 
 Deployment targets come from file names, Terraform providers, CI steps and Kubernetes or CloudFormation manifests. A declaration does not establish that anything is deployed there. Cloud login distinguishes OIDC (AWS `role-to-assume`, Azure `tenant-id`, GCP `workload_identity_provider`, GitLab `id_tokens`) from stored keys; CI-CLOUD-OIDC records OIDC as positive evidence, and stored keys stay context because a declaration does not show how a key is scoped or rotated.
 
@@ -124,6 +124,37 @@ TLS-USAGE and TLS-CERTIFICATE are positive evidence only, covering imported Node
 
 
 For a GitHub.com or GitLab.com repository URL, the tool resolves an identified revision and reads available host settings separately. Explicitly disabled settings can produce findings; denied or missing API data remains unknown. Some GitHub security settings need additional permissions, and GitLab approval rules need authentication. For a protected GitHub branch the tool also reads the applied ruleset rules, which need no admin rights, for required reviews, status checks and signatures. A missing ruleset rule proves nothing, because classic protection may set the same control. A feature being available does not prove it ran. See the [GitHub repository API](https://docs.github.com/en/rest/repos/repos), [GitHub branch protection API](https://docs.github.com/en/rest/branches/branch-protection), [GitHub rules API](https://docs.github.com/en/rest/repos/rules), [GitLab projects API](https://docs.gitlab.com/api/projects/), and [GitLab approval rules API](https://docs.gitlab.com/api/merge_request_approvals/).
+
+### Java, Kotlin, Spring Boot and Go
+
+Java (`.java`), Kotlin (`.kt`) and Go (`.go`) files pass through a lexer that masks comments and string literals while keeping offsets, including Java text blocks, Kotlin string templates and Go raw strings. An unterminated literal or comment makes the file's checks unclear instead of clean. Detection is pattern-based within one file; receivers and variables are resolved by name, not by type.
+
+| Rule | Severity | Recognizes |
+| --- | --- | --- |
+| JVM-SQL | high | SQL built by concatenation, `String.format`, Kotlin templates or MyBatis `${}` and passed to JDBC, JdbcTemplate, JdbcClient, JPA, Spring Data `@Query` or MyBatis annotations and mapper XML. Literals and `?`, `:name` or `#{}` binds satisfy. Generic `query`/`update`/`execute` calls need a receiver that looks like JDBC, a template, a statement or a connection. |
+| JVM-EXEC | high | `Runtime.exec` or `ProcessBuilder` with a shell `-c` and a non-literal command, or one constructed command string. An argument vector without a shell satisfies. |
+| JVM-DESERIALIZE | high | `ObjectInputStream` without a filter or `resolveClass` override, `XMLDecoder`, `SerializationUtils.deserialize`, Jackson default typing and class-name type ids. |
+| JVM-TLS | high | Trust-all trust managers, hostname verifiers that accept every host, insecure Apache HttpClient and Netty trust strategies. |
+| JVM-RANDOM / JVM-HASH | high / medium | `java.util.Random`, `Math.random`, `ThreadLocalRandom`, Kotlin `Random` or `RandomStringUtils.random`, and MD5/SHA-1, on lines that name a secret, token, password or similar. `SecureRandom` satisfies JVM-RANDOM. |
+| JVM-JWT | high | jjwt unsigned parsing (`parseClaimsJwt`, `parseUnsecuredClaims`, `unsecured()`), the `none` algorithm and Nimbus `PlainJWT`. Signed parsing, `verifyWith`, auth0 `JWT.require` and Spring `JwtDecoder` builders satisfy; `JWT.decode` alone stays unclear. |
+| SPRING-AUTHZ | medium | `anyRequest()`/`anyExchange()` or a `/**` matcher with `permitAll`, and `web.ignoring().anyRequest()`, in Java or the Kotlin DSL. Authenticated, role, authority or `denyAll` defaults satisfy. |
+| SPRING-CSRF | medium | Disabled CSRF protection, unless the same file declares `SessionCreationPolicy.STATELESS`. |
+| SPRING-CORS | medium | `allowCredentials(true)` with a `*` origin pattern, `@CrossOrigin` with `*`, or a reflected `Origin` header. |
+| SPRING-PASSWORD | high | `NoOpPasswordEncoder`, `{noop}` passwords, `User.withDefaultPasswordEncoder` and deprecated digest encoders. BCrypt, Argon2, SCrypt, PBKDF2 and the delegating encoder satisfy. |
+| SPRING-EXPOSURE | medium | In `application*` or `bootstrap*` properties and YAML: `*` or sensitive Actuator web exposure, enabled shutdown, shown environment values, a remote H2 console, stack traces in error responses. A separate management port stays unclear; health/info only satisfies. |
+| SPRING-TEMPLATE | medium | Thymeleaf `th:utext` and `[(...)]` in HTML below a `templates` directory. |
+| GO-EXEC | high | `exec.Command`/`CommandContext` running a shell `-c` with a non-literal command. A non-literal program stays unclear. |
+| GO-SQL | high | `fmt.Sprintf` or concatenation passed to `database/sql`, sqlx and GORM `Raw`/`Exec` calls on a database-like receiver. Prepared statements are skipped. |
+| GO-TLS | high | `InsecureSkipVerify: true`. |
+| GO-RANDOM / GO-HASH | high / medium | `math/rand` and `crypto/md5`/`crypto/sha1` on lines that name a secret, token, password or similar, resolved by import alias. |
+| GO-JWT | high | `ParseUnverified`, `UnsafeAllowNoneSignatureType` and `none` in the valid methods. `WithValidMethods` or a signing-method type check satisfies; plain `Parse` stays unclear. |
+| GO-HTML | medium | `template.HTML`, `JS`, `URL`, `CSS` and attribute conversions of a non-literal value. |
+| GO-CORS | medium | Credentialed CORS with an origin function returning true or a reflected `Origin` header. A `*` origin list stays unclear. |
+| GO-PPROF | medium | A `net/http/pprof` import, which registers `/debug/pprof` on the default mux. |
+
+As for Python and JavaScript, JVM-SQL, JVM-EXEC, JVM-DESERIALIZE, SPRING-TEMPLATE, GO-SQL, GO-EXEC and GO-HTML are candidate rules: in the area subscores their findings are review hints without point deductions, because input trust is not established. The other rules deduct points. Maven, Gradle and `go.mod` declarations feed the architecture profile (persistence, authentication, templates), and Spring `formLogin` counts as local password login. Below `src/main/`, Java package directories such as `samples` do not make main code an example; `*_test.go` files count as tests.
+
+Not covered: JSP, Gradle Kotlin scripts (`.kts`), GORM `Where`/`Order` arguments, cross-file data flows, the request-to-database boundary analysis (JavaScript/TypeScript only), and Go dependency checks such as lockfile presence (DEP-LOCK).
 
 ## Maintaining the rules
 
@@ -218,3 +249,11 @@ Rule version 15 extends AI-INTEGRATION with provider API families, declared mode
 selected call options and model endpoint classes. Supported LLM configuration
 declarations also make the AI area applicable; this inventory never earns credit
 and does not resolve runtime configuration or change deduction criteria.
+
+Rule version 16 and subscore policy version 5 add the Java, Kotlin, Spring Boot
+and Go rules described [above](#java-kotlin-spring-boot-and-go). Java, Kotlin and
+Go files no longer withhold the application areas; source in other languages
+without rules now does, while shell and PowerShell scripts no longer do. Any
+scored deduction rates an area, not only high or critical ones, and the overall
+result can be a partial number. Repositories with Java, Kotlin or Go code can
+receive new findings and numbers where earlier versions showed Not assessed.

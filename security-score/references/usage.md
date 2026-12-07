@@ -100,7 +100,8 @@ The overview is context. It never changes the score, grade, findings or exit
 status. That includes technology risks: they run only with `--details`, and a score
 must not depend on the output mode. An empty row says nothing was recognized, not
 that the technology is absent. Risk entries cover manifests, source and build files
-outside `tests` and `examples`, and Go and Ruby manifests are not read.
+outside `tests` and `examples`. `go.mod` is read for frameworks and test tools, but
+the bundled list has no Go entries; Ruby manifests are not read.
 
 `Routes` counts recognized declarations in already-read source files, excluding
 tests, examples, dependencies and patch fragments. JavaScript/TypeScript recognizes
@@ -111,6 +112,16 @@ The total counts declarations; a declaration with several methods contributes to
 each method count. Python `route`/`api_route` without `methods` counts as GET;
 dynamic or unsupported method lists count as `unspecified`. JavaScript `.all()`
 counts as ALL.
+
+Java and Kotlin recognize Spring MVC and WebFlux `@GetMapping`, `@PostMapping`,
+`@PutMapping`, `@DeleteMapping`, `@PatchMapping` and `@RequestMapping` on methods.
+A class-level mapping is a path prefix, not a route. `@RequestMapping` takes its
+methods from `RequestMethod.X` and counts as ALL without them. Handlers in a
+`@RestController` or with `@ResponseBody` count as `REST (inferred)`. Go recognizes
+`Handle`/`HandleFunc` with a literal path, including Go 1.22 patterns such as
+`"GET /items"`, and Gin, Echo, chi and Fiber method calls such as
+`r.GET("/items", h)`; `Any` and `All` count as ALL. Routers built from variables
+or other files are not resolved.
 
 The display separates `Routes` (total), `HTTP methods` and `API types`:
 
@@ -425,7 +436,7 @@ How to change rules and weights is described in the
 
 ## Security subscores
 
-Repository scans show only the overall number and plain-language rating by default, for example `59/100 (Bad)`. The number is the lowest assessed subscore when the overall evidence gate is met, never an average. `--details` shows the tool version and the six areas with colored bars and grouped findings. `--score` remains a compatible alias; `--legacy-score` selects the previous single score. Combine it with `--details`, `--json` or `--yaml`. See [criteria, endpoint profiles and compatibility](subscores.md).
+Repository scans show only the overall number and plain-language rating by default, for example `59/100 (Bad)`. The number is the lowest assessed subscore when the overall evidence gate is met, never an average. While some areas stay unrated, a number resting on deductions is marked partial, such as `88/100 (Good, partial)`. `--details` shows the tool version and the six areas with colored bars and grouped findings. `--score` remains a compatible alias; `--legacy-score` selects the previous single score. Combine it with `--details`, `--json` or `--yaml`. See [criteria, endpoint profiles and compatibility](subscores.md).
 
 Architecture scoring uses supported data-access boundary and isolation controls.
 See [automatic boundary coverage](subscores.md#automatic-data-access-boundaries)

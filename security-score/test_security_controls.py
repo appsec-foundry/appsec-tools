@@ -141,7 +141,7 @@ class SecurityControlTests(unittest.TestCase):
             (root / "app.py").write_text("requests.get(url, verify=False)\n")
             status, output, errors = self.run_cli(root, "--details", "--checks", "tls")
             self.assertEqual(status, 2)
-            self.assertIn("Preparing scan: 5 selected checks", errors)
+            self.assertIn("Preparing scan: 7 selected checks", errors)
             self.assertIn("Checking sources: 1/1 files", errors)
             self.assertIn(
                 "Building architecture and identity-provider profiles", errors

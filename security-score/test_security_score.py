@@ -547,7 +547,7 @@ class ScoreTests(unittest.TestCase):
 
     def test_unsupported_application_code_prevents_a_repository_score(self):
         self.write("app.py", "requests.get(url, verify=True)\n")
-        self.write("Main.java", "class Main {}")
+        self.write("Main.scala", "object Main")
         status, result, _ = self.invoke()
         self.assertEqual(status, 2)
         self.assertIsNone(result["score"])
@@ -5385,7 +5385,7 @@ class RemoteTests(unittest.TestCase):
             mock.patch.object(
                 remote,
                 "get",
-                return_value=(self.listing([self.entry("app.java")]), 200),
+                return_value=(self.listing([self.entry("app.rb")]), 200),
             ) as fetch,
             contextlib.redirect_stdout(output),
         ):

@@ -39,11 +39,21 @@ establish a negative score despite wider gaps. Identity still requires wider
 resource-authorization evidence for a favorable rating; overall coverage remains
 separate from the numeric assessment.
 
-An established serious weakness is sufficient for a negative assessment despite
-wider evidence gaps. For example, one explicitly disabled certificate-validation
-check gives Deployment **59/100 · Bad · limited evidence**, while other areas
-can remain **Not assessed**. Incomplete processing is identified separately and
+Since subscore policy version 5, any scored deduction rates an area despite wider
+evidence gaps; review hints do not. The value is then an upper bound: more
+evidence could only lower it. A value of 60 or more with gaps is labelled
+**partial**; a lower value is conclusive and carries no label. For example, one
+explicitly disabled certificate-validation check gives Deployment
+**59/100 · Bad · limited evidence**, and one Spring Boot Actuator `*` exposure
+gives Deployment **88/100 · Good, partial**, while other areas can remain
+**Not assessed**. Incomplete processing is identified separately and
 keeps exit status 1. Known findings are never converted into a successful scan.
+
+Application source in a language without rules, such as Ruby, PHP, C#, Scala,
+Groovy or JSP, leaves Architecture, Identity and Data with an unresolved
+source-coverage gap: they are rated only from scored deductions, and a value of
+60 or more is then partial. `--details` names these
+files by language. Shell and PowerShell scripts do not count as application source.
 
 ## Context-sensitive observations
 
@@ -114,9 +124,13 @@ cannot cancel them.
 The overall verdict takes the worst supported negative rating, with its main
 reason. A favorable overall verdict requires sufficient evidence in all applicable
 areas. Compact text shows the lowest assessed subscore as the overall number
-only when the overall evidence gate is met, for example `59/100 (Bad)`. This is
-a minimum, not an average or another independently calculated score. Coverage
-never changes point weights.
+when the overall evidence gate is met, for example `59/100 (Bad)`: an area below
+60 or sufficient evidence in all applicable areas. Otherwise, if the lowest rated
+area has deductions, it becomes a partial overall number, such as
+`88/100 (Good, partial)`, with `overall.partial: true` and the number of rated
+areas in the reason. Rated areas without deductions alone give Not assessed.
+This is a minimum, not an average or another independently calculated score.
+Coverage never changes point weights.
 
 ## AI & agents
 
@@ -230,7 +244,7 @@ request data flow earns no boundary credit.
 Generic JS-SQL evidence and the resolved boundary at the same file/line share one
 owner and one deduction. `boundary_evidence` retains source, query and database
 locations without source snippets or request values. Incomplete source coverage
-still blocks favorable ratings, while recognized serious weaknesses remain rated.
+still blocks favorable ratings, while recognized weaknesses remain rated.
 Custom check subsets do not run supplemental boundary or container inspection.
 The implementation reuses the scanner's source/budget limits and 4 KiB expression
 windows; arbitrary call chains and nested callback flows remain outside scope.
@@ -337,8 +351,8 @@ security-score /selected/repository --yaml
 ```
 
 The default assessment supports internal repository scans. Compact text contains
-only `score/100 (plain-language rating)`, or `Not assessed` when the overall
-evidence gate is unmet. `--details` adds the tool version and colored bars,
+only `score/100 (plain-language rating)`, `score/100 (plain-language rating, partial)`
+for a partial overall number, or `Not assessed`. `--details` adds the tool version and colored bars,
 with up to three grouped finding types per area, readable architecture and
 dependency-check outcomes and one coverage summary;
 Internal criterion IDs, unresolved-check lists and formula traces remain in

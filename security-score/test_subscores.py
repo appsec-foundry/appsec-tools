@@ -553,7 +553,8 @@ resource "google_sql_database_instance" "db" {
         files = self.node_files()
         files["package.json"] = json.dumps({"dependencies": {"example": "2.0.0"}})
         _, result = self.invoke(files)
-        self.assertIsNone(self.area(result, "dependencies")["score"])
+        # The drift is deducted, but leaves only a provisional (partial) value.
+        self.assertTrue(self.area(result, "dependencies")["partial"])
         self.assertTrue(any(row["rule"] == "SC-NODE-LOCK-CONSISTENCY" for row in self.area(result, "dependencies")["breakdown"]))
         self.assertIn("Inconsistent", score.render(result, details=True))
 
@@ -630,7 +631,7 @@ resource "google_sql_database_instance" "db" {
                 lock["packages"]["node_modules/example"]["version"] = version
                 files["package-lock.json"] = json.dumps(lock)
                 _, result = self.invoke(files)
-                self.assertIsNone(self.area(result, "dependencies")["score"])
+                self.assertTrue(self.area(result, "dependencies")["partial"])
                 self.assertTrue(any(r["rule"] == "SC-NODE-LOCK-CONSISTENCY" for r in self.area(result, "dependencies")["breakdown"]))
 
     def test_duplicate_lock_keys_cannot_establish_supply_chain_controls(self):

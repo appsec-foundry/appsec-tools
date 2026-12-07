@@ -20,13 +20,19 @@ def container_build_file(name):
 
 def origin(path):
     parts = PurePosixPath(path).parts
-    lowered = {part.lower() for part in parts}
     name = parts[-1].lower() if parts else ""
+    # Below Maven/Gradle src/main, directories are package names such as
+    # org/example/samples and say nothing about the file's role.
+    layout = next(
+        (parts[: i + 2] for i in range(len(parts) - 2) if parts[i : i + 2] == ("src", "main")),
+        parts,
+    )
+    lowered = {part.lower() for part in layout}
     if path == "repository-host":
         return "repository-host"
     if lowered & {"test", "tests", "__tests__", "spec", "specs", "cypress"} or any(
         token in name for token in (".spec.", ".test.")
-    ):
+    ) or name.endswith("_test.go"):
         return "tests"
     if lowered & {
         "examples",

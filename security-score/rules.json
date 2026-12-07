@@ -44,7 +44,7 @@
     "repetitions": "weight * min(instances, counted_instances)",
     "counted_instances": 3
   },
-  "description": "Compact independent static checks for selected Python, JavaScript/TypeScript, GitHub Actions, GitLab CI, Dockerfile, container YAML, Terraform and dependency declaration mechanisms. No Analyzer parity or runtime verification claim.",
+  "description": "Compact independent static checks for selected Python, JavaScript/TypeScript, Java, Kotlin, Spring Boot, Go, GitHub Actions, GitLab CI, Dockerfile, container YAML, Terraform and dependency declaration mechanisms. No Analyzer parity or runtime verification claim.",
   "rules": [
     {
       "id": "PY-EXEC",
@@ -3221,9 +3221,713 @@
           "expected_grade": null
         }
       ]
+    },
+    {
+      "id": "JVM-SQL",
+      "kind": "jvm-sql",
+      "area": "injection",
+      "severity": "high",
+      "title": "Constructed SQL passed to a JDBC, JPA or MyBatis query",
+      "criteria": "Recognize JDBC, JdbcTemplate, JdbcClient and JPA query calls, Spring Data repositories and MyBatis annotations and mapper XML; concatenation, String.format, Kotlin templates and MyBatis ${} build SQL text, a literal or #{} binds values.",
+      "next_action": "Pass values as bind parameters (?, :name or #{}) and keep the SQL text constant.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Repo {\n  List<User> find(String name) {\n    return em.createQuery(\"SELECT u FROM User u WHERE u.name = '\" + name + \"'\").getResultList();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Repo {\n  User find(long id) {\n    return jdbcTemplate.queryForObject(\"SELECT * FROM users WHERE id = ?\", mapper, id);\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/kotlin/app/Repo.kt",
+          "source": "class Repo(val jdbcTemplate: JdbcTemplate) {\n  fun find(name: String) = jdbcTemplate.queryForList(\"SELECT * FROM users WHERE name = '$name'\")\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/resources/mapper/UserMapper.xml",
+          "source": "<mapper namespace=\"app.UserMapper\">\n  <select id=\"find\">SELECT * FROM users ORDER BY ${column}</select>\n</mapper>\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Repo {\n  List<User> find(String sql) {\n    return jdbcTemplate.query(sql, mapper);\n  }\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "JVM-EXEC",
+      "kind": "jvm-exec",
+      "area": "execution",
+      "severity": "high",
+      "title": "Java or Kotlin command runs through a shell or a constructed command string",
+      "criteria": "Recognize Runtime.exec and ProcessBuilder; a shell with -c and a non-literal command, or one constructed command string, violates; an argument vector without a shell satisfies.",
+      "next_action": "Run a fixed program with an argument vector and validate arguments against an allow-list.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Job {\n  void run(String file) throws Exception {\n    new ProcessBuilder(\"sh\", \"-c\", \"tar xf \" + file).start();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Job {\n  void run(String file) throws Exception {\n    new ProcessBuilder(\"tar\", \"xf\", file).start();\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Job {\n  void run(String host) throws Exception {\n    Runtime.getRuntime().exec(\"ping -c 1 \" + host);\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Job {\n  void run(List<String> command) throws Exception {\n    new ProcessBuilder(command).start();\n  }\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "JVM-DESERIALIZE",
+      "kind": "jvm-deserialize",
+      "area": "deserialization",
+      "severity": "high",
+      "title": "Java object deserialization of a possibly untrusted stream",
+      "criteria": "Recognize ObjectInputStream without a filter or resolveClass override, XMLDecoder, SerializationUtils.deserialize, Jackson default typing and class-name type ids.",
+      "next_action": "Use a data-only format such as JSON without polymorphic class names, or set a strict ObjectInputFilter allow-list.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Codec {\n  Object read(InputStream in) throws Exception {\n    return new ObjectInputStream(in).readObject();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Codec {\n  Object read(InputStream in) throws Exception {\n    ObjectInputStream stream = new ObjectInputStream(in);\n    stream.setObjectInputFilter(FILTER);\n    return stream.readObject();\n  }\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Codec {\n  User read(String json) throws Exception {\n    return mapper.readValue(json, User.class);\n  }\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "JVM-TLS",
+      "kind": "jvm-tls",
+      "area": "transport",
+      "severity": "high",
+      "title": "Java or Kotlin certificate or hostname verification disabled",
+      "criteria": "Recognize trust-all trust managers, hostname verifiers that accept every host, and insecure trust strategies of Apache HttpClient and Netty.",
+      "next_action": "Keep default certificate and hostname verification; trust a private CA through a dedicated trust store.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Client {\n  void configure(HttpsURLConnection connection) {\n    connection.setHostnameVerifier((hostname, session) -> true);\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/kotlin/app/Repo.kt",
+          "source": "class Trust : X509TrustManager {\n  override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Client {\n  HttpClient build() {\n    return HttpClient.newHttpClient();\n  }\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "JVM-RANDOM",
+      "kind": "jvm-random",
+      "area": "cryptography",
+      "severity": "high",
+      "title": "Predictable Java or Kotlin random value for a named secret",
+      "criteria": "On lines that name a token, secret, nonce, salt, password, session ID or key, java.util.Random, Math.random, ThreadLocalRandom, Kotlin Random and RandomStringUtils.random violate; SecureRandom satisfies.",
+      "next_action": "Generate secrets with SecureRandom.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Tokens {\n  String token() {\n    String resetToken = Long.toHexString(new Random().nextLong());\n    return resetToken;\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Tokens {\n  byte[] token() {\n    byte[] resetToken = new byte[32];\n    new SecureRandom().nextBytes(resetToken);\n    return resetToken;\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Dice {\n  int roll() {\n    return new Random().nextInt(6);\n  }\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "JVM-HASH",
+      "kind": "jvm-hash",
+      "area": "cryptography",
+      "severity": "medium",
+      "title": "Java or Kotlin MD5 or SHA-1 with a named security purpose",
+      "criteria": "On lines that name a password, token, secret, signature, credential or HMAC, MessageDigest MD5/SHA-1, DigestUtils and Guava MD5/SHA-1 violate; other digests stay unresolved.",
+      "next_action": "Use a password hash such as BCrypt or Argon2 for passwords and HMAC-SHA-256 or better for integrity.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Hasher {\n  byte[] hash(byte[] password) throws Exception {\n    return MessageDigest.getInstance(\"MD5\").digest(password);\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Hasher {\n  byte[] hash(byte[] token) throws Exception {\n    return MessageDigest.getInstance(\"SHA-256\").digest(token);\n  }\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Hasher {\n  byte[] etag(byte[] body) throws Exception {\n    return MessageDigest.getInstance(\"MD5\").digest(body);\n  }\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "JVM-JWT",
+      "kind": "jvm-jwt",
+      "area": "authentication",
+      "severity": "high",
+      "title": "Java or Kotlin JWT accepted without a verified signature",
+      "criteria": "Recognize jjwt unsigned parsing (parseClaimsJwt, parseUnsecuredClaims, unsecured()), verification with the none algorithm and Nimbus PlainJWT parsing; parseClaimsJws, parseSignedClaims, verifyWith, auth0 JWT.require and Spring JwtDecoder builders satisfy; JWT.decode alone stays unresolved.",
+      "next_action": "Verify the signature with a fixed algorithm and key before reading claims.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Auth {\n  Claims read(String token) {\n    return Jwts.parser().setSigningKey(key).parseClaimsJwt(token).getBody();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Auth {\n  Claims read(String token) {\n    return Jwts.parser().verifyWith(key).build().parseSignedClaims(token).getPayload();\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Auth {\n  String subject(String token) {\n    return JWT.decode(token).getSubject();\n  }\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "SPRING-AUTHZ",
+      "kind": "spring-authz",
+      "area": "authorization",
+      "severity": "medium",
+      "title": "Spring Security permits every request by default",
+      "criteria": "Recognize anyRequest/anyExchange permitAll, a /** matcher with permitAll and web.ignoring().anyRequest() in Java or the Kotlin DSL; authenticated, role, authority or denyAll defaults satisfy.",
+      "next_action": "End the authorization rules with anyRequest().authenticated() or denyAll() and open only named public paths.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  SecurityFilterChain chain(HttpSecurity http) throws Exception {\n    return http.authorizeHttpRequests(a -> a.requestMatchers(\"/admin/**\").hasRole(\"ADMIN\").anyRequest().permitAll()).build();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  SecurityFilterChain chain(HttpSecurity http) throws Exception {\n    return http.authorizeHttpRequests(a -> a.requestMatchers(\"/health\").permitAll().anyRequest().authenticated()).build();\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/kotlin/app/Repo.kt",
+          "source": "class Security {\n  fun chain(http: HttpSecurity) = http {\n    authorizeHttpRequests {\n      authorize(\"/**\", permitAll)\n    }\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        }
+      ]
+    },
+    {
+      "id": "SPRING-CSRF",
+      "kind": "spring-csrf",
+      "area": "authentication",
+      "severity": "medium",
+      "title": "Spring Security CSRF protection disabled for a session application",
+      "criteria": "Recognize csrf().disable(), csrf(AbstractHttpConfigurer::disable), lambda and Kotlin DSL disables unless the same configuration declares a stateless session policy; an explicit CSRF token repository satisfies.",
+      "next_action": "Keep CSRF protection for cookie or session authentication; disable it only for stateless token APIs.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  SecurityFilterChain chain(HttpSecurity http) throws Exception {\n    return http.csrf(AbstractHttpConfigurer::disable).formLogin(Customizer.withDefaults()).build();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  SecurityFilterChain chain(HttpSecurity http) throws Exception {\n    return http.csrf(c -> c.csrfTokenRepository(CookieCsrfTokenRepository.withHttpOnlyFalse())).build();\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  SecurityFilterChain chain(HttpSecurity http) throws Exception {\n    return http.csrf(AbstractHttpConfigurer::disable).sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS)).build();\n  }\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "SPRING-CORS",
+      "kind": "spring-cors",
+      "area": "authentication",
+      "severity": "medium",
+      "title": "Credentialed Spring CORS accepts any origin",
+      "criteria": "With allowCredentials true, a * origin pattern, a @CrossOrigin * origin pattern or a reflected Origin header violates; named https origins satisfy.",
+      "next_action": "List the trusted origins explicitly when credentials are allowed.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Cors {\n  CorsConfiguration config() {\n    CorsConfiguration c = new CorsConfiguration();\n    c.setAllowedOriginPatterns(List.of(\"*\"));\n    c.setAllowCredentials(true);\n    return c;\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Cors {\n  void add(CorsRegistry registry) {\n    registry.addMapping(\"/api/**\").allowedOrigins(\"https://app.example.com\").allowCredentials(true);\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Cors {\n  void add(CorsRegistry registry) {\n    registry.addMapping(\"/public/**\").allowedOriginPatterns(\"*\");\n  }\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "SPRING-PASSWORD",
+      "kind": "spring-password",
+      "area": "authentication",
+      "severity": "high",
+      "title": "Spring Security stores passwords in plain text or with a weak encoder",
+      "criteria": "NoOpPasswordEncoder, {noop} passwords, User.withDefaultPasswordEncoder and deprecated digest encoders violate; BCrypt, Argon2, SCrypt, PBKDF2 and the delegating encoder satisfy.",
+      "next_action": "Use PasswordEncoderFactories.createDelegatingPasswordEncoder() or BCrypt/Argon2 and store only encoded passwords.",
+      "examples": [
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  PasswordEncoder encoder() {\n    return NoOpPasswordEncoder.getInstance();\n  }\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "src/main/java/app/Repo.java",
+          "source": "class Security {\n  PasswordEncoder encoder() {\n    return new BCryptPasswordEncoder();\n  }\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/kotlin/app/Repo.kt",
+          "source": "class Users {\n  fun users() = InMemoryUserDetailsManager(User.withUsername(\"admin\").password(\"{noop}admin\").roles(\"ADMIN\").build())\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        }
+      ]
+    },
+    {
+      "id": "SPRING-EXPOSURE",
+      "kind": "spring-exposure",
+      "area": "hardening",
+      "severity": "medium",
+      "title": "Spring Boot exposes Actuator or diagnostic endpoints",
+      "criteria": "In application or bootstrap properties and YAML, a * or sensitive Actuator web exposure (env, heapdump, shutdown and similar), enabled shutdown, shown environment values, a remote H2 console or stack traces in error responses violate; a separate management port leaves exposure unresolved; health/info-only exposure satisfies.",
+      "next_action": "Expose only health and info over HTTP, and protect or separate the management endpoints.",
+      "examples": [
+        {
+          "file": "src/main/resources/application.properties",
+          "source": "management.endpoints.web.exposure.include=*\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "src/main/resources/application.yml",
+          "source": "management:\n  endpoints:\n    web:\n      exposure:\n        include: health,info\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "src/main/resources/application.properties",
+          "source": "management.endpoints.web.exposure.include=${EXPOSE}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "SPRING-TEMPLATE",
+      "kind": "spring-template",
+      "area": "output",
+      "severity": "medium",
+      "title": "Thymeleaf renders a value without HTML escaping",
+      "criteria": "In HTML templates below a templates directory, th:utext and [(...)] inline output violate; th:text and [[...]] satisfy.",
+      "next_action": "Render values with th:text or [[...]]; sanitize HTML that must be rendered with an allow-list sanitizer.",
+      "examples": [
+        {
+          "file": "src/main/resources/templates/post.html",
+          "source": "<div th:utext=\"${post.body}\"></div>\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "src/main/resources/templates/post.html",
+          "source": "<div th:text=\"${post.body}\"></div>\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        }
+      ]
+    },
+    {
+      "id": "GO-EXEC",
+      "kind": "go-exec",
+      "area": "execution",
+      "severity": "high",
+      "title": "Go command runs through a shell with a non-literal command",
+      "criteria": "Recognize os/exec Command and CommandContext; a shell with -c and a non-literal command violates; an argument vector without a shell satisfies; a non-literal program stays unresolved.",
+      "next_action": "Run a fixed program with separate arguments and validate them against an allow-list.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"os/exec\"\n\nfunc Archive(name string) error {\n\treturn exec.Command(\"sh\", \"-c\", \"tar czf out.tgz \"+name).Run()\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"os/exec\"\n\nfunc Archive(name string) error {\n\treturn exec.Command(\"tar\", \"czf\", \"out.tgz\", name).Run()\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"os/exec\"\n\nfunc Run(program string) error {\n\treturn exec.Command(program).Run()\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-SQL",
+      "kind": "go-sql",
+      "area": "injection",
+      "severity": "high",
+      "title": "Constructed SQL passed to a Go database call",
+      "criteria": "Recognize database/sql, sqlx and GORM Raw/Exec query calls; fmt.Sprintf or concatenation builds SQL text, a literal or a literal-only local satisfies; prepared statements are skipped.",
+      "next_action": "Pass values as placeholders ($1 or ?) and keep the SQL text constant.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"fmt\"\n\nfunc Find(name string) {\n\tdb.Query(fmt.Sprintf(\"SELECT * FROM users WHERE name = '%s'\", name))\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nfunc Find(name string) {\n\tconst query = \"SELECT * FROM users WHERE name = $1\"\n\tdb.Query(query, name)\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nfunc Find(query string) {\n\tdb.Query(query)\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-TLS",
+      "kind": "go-tls",
+      "area": "transport",
+      "severity": "high",
+      "title": "Go certificate verification disabled",
+      "criteria": "InsecureSkipVerify true violates, false satisfies, any other expression stays unresolved.",
+      "next_action": "Keep certificate verification; add a private CA to RootCAs instead.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"crypto/tls\"\n\nvar config = &tls.Config{InsecureSkipVerify: true}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"crypto/tls\"\n\nvar config = &tls.Config{InsecureSkipVerify: false}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"crypto/tls\"\n\nvar config = &tls.Config{InsecureSkipVerify: debug}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-RANDOM",
+      "kind": "go-random",
+      "area": "cryptography",
+      "severity": "high",
+      "title": "Predictable Go random value for a named secret",
+      "criteria": "On lines that name a token, secret, nonce, salt, password, session ID or key, math/rand calls violate and crypto/rand calls satisfy, resolved by import alias.",
+      "next_action": "Generate secrets with crypto/rand.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"math/rand\"\n\nfunc Token() int64 {\n\tsessionToken := rand.Int63()\n\treturn sessionToken\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"crypto/rand\"\n\nfunc Token() []byte {\n\tsessionToken := make([]byte, 32)\n\trand.Read(sessionToken)\n\treturn sessionToken\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"math/rand\"\n\nfunc Jitter() int {\n\treturn rand.Intn(100)\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-HASH",
+      "kind": "go-hash",
+      "area": "cryptography",
+      "severity": "medium",
+      "title": "Go MD5 or SHA-1 with a named security purpose",
+      "criteria": "On lines that name a password, token, secret, signature, credential or HMAC, crypto/md5 and crypto/sha1 violate and SHA-2 stays unresolved; bcrypt, Argon2, scrypt and PBKDF2 satisfy.",
+      "next_action": "Use bcrypt or Argon2 for passwords and HMAC-SHA-256 or better for integrity.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"crypto/md5\"\n\nfunc Hash(password []byte) [16]byte {\n\treturn md5.Sum(password)\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"golang.org/x/crypto/bcrypt\"\n\nfunc Hash(password []byte) ([]byte, error) {\n\treturn bcrypt.GenerateFromPassword(password, 12)\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"crypto/md5\"\n\nfunc ETag(body []byte) [16]byte {\n\treturn md5.Sum(body)\n}\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-JWT",
+      "kind": "go-jwt",
+      "area": "authentication",
+      "severity": "high",
+      "title": "Go JWT accepted without a verified signature or method",
+      "criteria": "ParseUnverified, a key function returning UnsafeAllowNoneSignatureType and none in the valid methods violate; WithValidMethods or a signing-method type check satisfies; golang-jwt Parse without either stays unresolved.",
+      "next_action": "Verify tokens with jwt.WithValidMethods and a fixed key.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc Claims(raw string) {\n\tjwt.NewParser().ParseUnverified(raw, jwt.MapClaims{})\n}\n",
+          "outcome": "violated",
+          "expected_score": 59,
+          "expected_grade": "E"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc Claims(raw string) {\n\tjwt.Parse(raw, keyFunc, jwt.WithValidMethods([]string{\"HS256\"}))\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"github.com/golang-jwt/jwt/v5\"\n\nfunc Claims(raw string) {\n\tjwt.Parse(raw, keyFunc)\n}\n",
+          "outcome": "unclear",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-HTML",
+      "kind": "go-html",
+      "area": "output",
+      "severity": "medium",
+      "title": "Go html/template escaping bypassed with a non-literal value",
+      "criteria": "template.HTML, JS, URL, CSS and attribute conversions of a non-literal value violate; literal values satisfy.",
+      "next_action": "Pass values as plain strings so html/template escapes them; sanitize HTML that must be rendered.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"html/template\"\n\nfunc Render(body string) template.HTML {\n\treturn template.HTML(body)\n}\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"html/template\"\n\nfunc Render() template.HTML {\n\treturn template.HTML(\"<br>\")\n}\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        }
+      ]
+    },
+    {
+      "id": "GO-CORS",
+      "kind": "go-cors",
+      "area": "authentication",
+      "severity": "medium",
+      "title": "Credentialed Go CORS accepts any origin",
+      "criteria": "With credentials allowed, an origin function returning true or a reflected Origin header violates, a * origin list stays unresolved, named https origins satisfy.",
+      "next_action": "List the trusted origins explicitly when credentials are allowed.",
+      "examples": [
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"github.com/rs/cors\"\n\nvar c = cors.New(cors.Options{\n\tAllowOriginFunc:  func(origin string) bool { return true },\n\tAllowCredentials: true,\n})\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"github.com/rs/cors\"\n\nvar c = cors.New(cors.Options{\n\tAllowedOrigins:   []string{\"https://app.example.com\"},\n\tAllowCredentials: true,\n})\n",
+          "outcome": "satisfied",
+          "expected_score": 100,
+          "expected_grade": "A"
+        },
+        {
+          "file": "internal/store/store.go",
+          "source": "package store\n\nimport \"github.com/rs/cors\"\n\nvar c = cors.New(cors.Options{AllowedOrigins: []string{\"*\"}})\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
+    },
+    {
+      "id": "GO-PPROF",
+      "kind": "go-pprof",
+      "area": "hardening",
+      "severity": "medium",
+      "title": "Go pprof handlers registered on the default mux",
+      "criteria": "Importing net/http/pprof registers /debug/pprof handlers on http.DefaultServeMux.",
+      "next_action": "Serve profiling only on a separate internal listener, or remove the import from production builds.",
+      "examples": [
+        {
+          "file": "cmd/server/main.go",
+          "source": "package main\n\nimport (\n\t\"net/http\"\n\t_ \"net/http/pprof\"\n)\n\nfunc main() { http.ListenAndServe(\":8080\", nil) }\n",
+          "outcome": "violated",
+          "expected_score": 79,
+          "expected_grade": "C"
+        },
+        {
+          "file": "cmd/server/main.go",
+          "source": "package main\n\nimport \"net/http\"\n\nfunc main() { http.ListenAndServe(\":8080\", nil) }\n",
+          "outcome": "not_applicable",
+          "expected_score": null,
+          "expected_grade": null
+        }
+      ]
     }
   ],
-  "rule_version": 15,
+  "rule_version": 16,
   "change_relevance": {
     "version": 8,
     "documentation_extensions": [
@@ -3597,7 +4301,7 @@
     ]
   },
   "subscore_policy": {
-    "version": 4,
+    "version": 5,
     "deductions": {
       "critical": 61,
       "high": 41,
@@ -3757,7 +4461,23 @@
       "FRONTEND-BINDING": "output-encoding",
       "PY-DEPENDENCIES": "python-version-pins",
       "CI-FROZEN-INSTALL": "node-locked-install",
-      "NPM-LOCK-SOURCES": "node-artifact-integrity"
+      "NPM-LOCK-SOURCES": "node-artifact-integrity",
+      "JVM-SQL": "query-binding",
+      "GO-SQL": "query-binding",
+      "JVM-EXEC": "shell-execution",
+      "GO-EXEC": "shell-execution",
+      "JVM-DESERIALIZE": "deserialization",
+      "JVM-TLS": "tls-validation",
+      "GO-TLS": "tls-validation",
+      "JVM-RANDOM": "secret-randomness",
+      "GO-RANDOM": "secret-randomness",
+      "JVM-HASH": "password-or-crypto-hash",
+      "GO-HASH": "password-or-crypto-hash",
+      "SPRING-PASSWORD": "password-or-crypto-hash",
+      "JVM-JWT": "token-validation",
+      "GO-JWT": "token-validation",
+      "SPRING-TEMPLATE": "output-encoding",
+      "GO-HTML": "output-encoding"
     },
     "context_only": [
       "SECRET-FILE",
@@ -3777,7 +4497,14 @@
       "JS-SQL",
       "JS-HTML",
       "CI-PR-HEAD-CHECKOUT",
-      "TF-STATE"
+      "TF-STATE",
+      "JVM-SQL",
+      "GO-SQL",
+      "JVM-EXEC",
+      "GO-EXEC",
+      "JVM-DESERIALIZE",
+      "SPRING-TEMPLATE",
+      "GO-HTML"
     ],
     "owners": {
       "password-or-crypto-hash": "PASSWORD-HASH"

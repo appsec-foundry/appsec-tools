@@ -90,6 +90,29 @@ def validate_policy():
         "ai-integration",
         "ai-output",
         "agent-config",
+        # Java, Kotlin, Spring Boot and Go (score_languages.KINDS)
+        "jvm-sql",
+        "jvm-exec",
+        "jvm-deserialize",
+        "jvm-tls",
+        "jvm-random",
+        "jvm-hash",
+        "jvm-jwt",
+        "spring-authz",
+        "spring-csrf",
+        "spring-cors",
+        "spring-password",
+        "spring-exposure",
+        "spring-template",
+        "go-exec",
+        "go-sql",
+        "go-tls",
+        "go-random",
+        "go-hash",
+        "go-jwt",
+        "go-html",
+        "go-cors",
+        "go-pprof",
     }
     catalog = POLICY["rules"]  # Disabled rules still reserve their IDs.
     if (
@@ -174,7 +197,7 @@ RULES = [rule for rule in RULES if rule.get("enabled", True)]
 
 def check_groups():
     areas = {
-        "authentication": {"authentication"},
+        "authentication": {"authentication", "authorization"},
         "tls": {"transport"},
         "headers": {"frontend-policy"},
         "architecture": {"execution", "injection", "deserialization"},
@@ -225,6 +248,7 @@ IMPLEMENTATION_HASH = hashlib.sha256(
         (MODULES / name).read_bytes()
         for name in (
             "score_core.py",
+            "score_languages.py",
             "score_calculation.py",
             "score_reporting.py",
             "score_sources.py",
@@ -248,7 +272,10 @@ IMPLEMENTATION_HASH = hashlib.sha256(
     )
 ).hexdigest()
 JS_EXTENSIONS = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
-SOURCE_EXTENSIONS = JS_EXTENSIONS | {
+JVM_EXTENSIONS = {".java", ".kt"}
+GO_EXTENSIONS = {".go"}
+BRACE_EXTENSIONS = JVM_EXTENSIONS | GO_EXTENSIONS
+SOURCE_EXTENSIONS = JS_EXTENSIONS | BRACE_EXTENSIONS | {
     ".py",
     ".yaml",
     ".yml",
@@ -266,6 +293,17 @@ GRADLE_BUILD_FILES = {
     "settings.gradle.kts",
 }
 DEPENDENCY_FILES = {"pyproject.toml", "pom.xml", "settings.xml", "Cargo.toml"} | GRADLE_BUILD_FILES
+# Application code in languages without rules. Such a file leaves the application
+# areas unresolved instead of being ignored. Shell and build scripts are tooling,
+# not application code, and stay out.
+UNSUPPORTED_CODE_EXTENSIONS = {
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".m", ".mm",
+    ".swift", ".dart", ".lua", ".scala", ".sc", ".groovy", ".rs", ".cs", ".fs",
+    ".fsx", ".vb", ".php", ".rb", ".vue", ".svelte", ".astro", ".ex", ".exs",
+    ".erl", ".hrl", ".clj", ".cljs", ".cljc", ".hs", ".ml", ".mli", ".elm",
+    ".pl", ".pm", ".r", ".jl", ".zig", ".nim", ".cr", ".coffee", ".cshtml",
+    ".razor", ".jsp", ".jspx", ".sol",
+}
 LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json"}
 
 
@@ -279,7 +317,14 @@ def supported(path):
         or Path(path).name in DEPENDENCY_FILES
         or container_build_file(Path(path).name)
         or (Path(path).name.startswith("requirements") and Path(path).suffix == ".txt")
+        or Path(path).name == "go.mod"
+        or mybatis_mapper_path(path)
     )
+
+
+def mybatis_mapper_path(path):
+    lowered = path.lower()
+    return lowered.endswith(".xml") and ("mapper" in lowered or "mybatis" in lowered)
 
 
 def change_supported(path):
@@ -923,6 +968,10 @@ def other_observations(rule, text, code=None):
 def applies(rule, path):
     kind = rule["kind"]
     suffix = Path(path).suffix.lower()
+    if kind.startswith(("jvm-", "spring-", "go-")):
+        from score_languages import applies as language_applies
+
+        return language_applies(kind, path)
     if kind.startswith("py-"):
         return suffix == ".py"
     if kind.startswith("js-"):
@@ -1098,15 +1147,20 @@ def scan_source(
         except (SyntaxError, ValueError, RecursionError):
             parse_error = True
             parse_reason = "Python syntax is unsupported or invalid for this scanner."
+    suffix = Path(path).suffix.lower()
     try:
-        code = (
-            javascript_code(text)
-            if Path(path).suffix.lower() in JS_EXTENSIONS
-            else text
-        )
+        if suffix in JS_EXTENSIONS:
+            code = javascript_code(text)
+        elif suffix in BRACE_EXTENSIONS:
+            from score_languages import brace_code
+
+            code = brace_code(text, suffix)
+        else:
+            code = text
     except SyntaxError as error:
         code, parse_error = "", True
-        parse_reason = f"JavaScript lexer limitation: {error.msg}"
+        language = "JavaScript" if suffix in JS_EXTENSIONS else "Java/Kotlin/Go"
+        parse_reason = f"{language} lexer limitation: {error.msg}"
     code_lines = code.splitlines()
     controls = None
     ai = None
@@ -1155,6 +1209,10 @@ def scan_source(
             observed = ai.get(rule["id"], [])
         elif rule["kind"].startswith("py-"):
             observed = python_observations(rule, text, tree)[0]
+        elif rule["kind"].startswith(("jvm-", "spring-", "go-")):
+            from score_languages import observations as language_observations
+
+            observed = language_observations(rule, path, text, code)
         elif rule["kind"] in {
             "js-sql",
             "frontend",

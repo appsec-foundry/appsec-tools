@@ -22,9 +22,9 @@ Tests pin the exact behavior.
   chain, including GitLab CI. Terraform stays a narrow set; a full policy catalog is
   left to dedicated tools.
 
-- **REQ-03 — Compact score and detailed overview.** For repository assessments, show only the overall 0–100 score and its plain-language rating by default. Use the lowest assessed subscore as the overall score; serious weaknesses must limit the result. With `--details`, show the area subscores, evidence and calculation in a clear, colored overview with bars, and include the tool version. Changes retain a separate security-relevance assessment without a numeric score.
+- **REQ-03 — Compact score and detailed overview.** For repository assessments, show only the overall 0–100 score and its plain-language rating by default. Use the lowest assessed subscore as the overall score; serious weaknesses must limit the result. While some areas remain unrated, show the lowest rated subscore as a partial overall score, labelled partial, only when it rests on recognized deductions: unrated areas could still lower it, and positive evidence alone never yields an overall score. A value below 60 is conclusive and not labelled partial. With `--details`, show the area subscores, evidence and calculation in a clear, colored overview with bars, and include the tool version. Changes retain a separate security-relevance assessment without a numeric score.
 
-- **REQ-04 — Evidence and limits.** Distinguish findings, supported controls, unknowns and exclusions, and report coverage and incomplete checks separately from ratings. Leave areas without sufficient evidence unassessed; positive ratings require evidence of effective protection. Technology presence, high scores and absence of findings do not establish safety, and missing evidence does not establish low change relevance.
+- **REQ-04 — Evidence and limits.** Distinguish findings, supported controls, unknowns and exclusions, and report coverage and incomplete checks separately from ratings. Leave areas without sufficient evidence unassessed; recognized deductions rate an area despite wider gaps. Application source in a language without rules leaves the application areas limited instead of being ignored; shell scripts do not. Positive ratings require evidence of effective protection. Technology presence, high scores and absence of findings do not establish safety, and missing evidence does not establish low change relevance.
 
 - **REQ-05 — Fast and bounded.** Repository scans use a default budget of about 60 seconds with bounded processing. Retain available evidence when processing is incomplete and state what was not covered.
 
@@ -141,3 +141,10 @@ Tests pin the exact behavior.
 - **REQ-28 — AI & agents area.** Assess model input and output handling in supported source code and committed agent and MCP configuration as a separate subscore under the same evidence rules as the other areas, and list recognized model calls, tools and agent configuration in `--details` without score credit. The area is not applicable only when a complete scan of all checks recognizes no AI SDK, model call, model declaration or agent configuration, so that repositories without AI keep their result. Data flows are followed only within one file and scope; prompts, credentials and arbitrary configuration values never appear in results.
 
 - **REQ-29 — Declared LLM profile.** Report recognized provider API families, model identifiers, selected call options and model endpoint classes with source evidence in details and structured output, without score credit. Distinguish literal declarations from unresolved dynamic values, and do not infer the active model, service operator, deployment location or effective configuration from SDKs or unmerged configuration files. Expose only selected non-sensitive values, never prompts, credential-shaped model identifiers or endpoint credentials and query parameters.
+
+- **REQ-30 — Java, Kotlin, Spring Boot and Go.** Read Java, Kotlin and Go
+  application source and Maven, Gradle and `go.mod` declarations under the same
+  evidence rules as Python and JavaScript/TypeScript, with Spring Boot data access,
+  Spring Security and Actuator settings as the priority. Source the lexer cannot
+  read reliably, such as an unterminated literal, leaves its checks unclear
+  instead of clean.

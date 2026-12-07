@@ -9,6 +9,7 @@ restricted shape, everything in the output comes from these tables.
 """
 
 import ast
+from bisect import bisect_left
 from collections import Counter
 from pathlib import Path
 import re
@@ -16,7 +17,7 @@ from urllib.parse import quote
 
 from score_ai import package_name as ai_package
 from score_architecture import COMMENT_LINE, JS_NAME, bracket_pairs, js_arguments, js_imports
-from score_core import GRADLE_BUILD_FILES, JS_EXTENSIONS, javascript_code
+from score_core import BRACE_EXTENSIONS, GO_EXTENSIONS, GRADLE_BUILD_FILES, JS_EXTENSIONS, javascript_code
 from score_infrastructure import OWN_CODE, ci_file, document, line_of, logical_lines
 from score_remote import json_get, repository_url, select_token
 from score_reporting import container_build_file, origin, source_priority
@@ -197,7 +198,116 @@ def route_counts(path, text, budget):
                     kind = "REST" if rest_route(path_node.value) else "HTTP"
                 kinds[kind] += 1
                 total += 1
+    elif suffix in BRACE_EXTENSIONS:
+        from score_languages import brace_code
+
+        try:
+            code = brace_code(text, suffix)
+        except SyntaxError:
+            return 0, counts, kinds
+        rows = go_routes(text, code) if suffix in GO_EXTENSIONS else spring_routes(text, code)
+        for methods, kind in rows:
+            budget.check()
+            counts.update(methods)
+            kinds[kind] += 1
+            total += 1
     return total, counts, kinds
+
+
+SPRING_MAPPING = re.compile(r"@(Get|Post|Put|Delete|Patch|Request)Mapping\b")
+SPRING_ANNOTATIONS = re.compile(r"(?:\s*@[\w.]+(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?)*\s*")
+SPRING_TYPE = re.compile(r"\b(?:class|interface|object|record|enum)\b")
+
+
+SPRING_OPENING = re.compile(r"\s*\(")
+SPRING_HEAD = re.compile(r"[^({;=]*")
+LITERAL_PATH = re.compile(r'"([^"\n]*)"')
+# Mapping arguments are short; the window keeps crafted nesting from going quadratic.
+MAPPING_WINDOW = 4096
+
+
+def first_path(text, code, start, end):
+    """The first string literal at a code position in text[start:end]."""
+    for match in LITERAL_PATH.finditer(text, start, end):
+        if not code[match.start()].isspace():
+            return match[1]
+    return ""
+
+
+def spring_routes(text, code):
+    """(methods, kind) per Spring MVC/WebFlux handler mapping in Java or Kotlin.
+
+    A class-level mapping is a prefix, not a route; it only feeds REST inference.
+    Every step stays linear in the file size, because files are untrusted.
+    """
+    rows, prefix = [], ""
+    rest_controller = re.search(r"@RestController\b", code) is not None
+    closings, stack = {}, []
+    for index, char in enumerate(code):
+        if char == "(":
+            stack.append(index)
+        elif char == ")" and stack:
+            closings[stack.pop()] = index
+    response_body = [m.start() for m in re.finditer(r"@ResponseBody", code)]
+    run_end, run_type = -1, False
+    for match in SPRING_MAPPING.finditer(code):
+        end = match.end()
+        arguments = ""
+        if opening := SPRING_OPENING.match(code, end):
+            opening = opening.end() - 1
+            close = closings.get(opening)
+            if close is None:
+                continue
+            limit = min(close, opening + MAPPING_WINDOW)
+            arguments, end = code[opening:limit], close + 1
+            path = first_path(text, code, opening, limit)
+        else:
+            path = ""
+        if end >= run_end:
+            # A mapping inside the previous annotation run ends at the same declaration.
+            run_end = SPRING_ANNOTATIONS.match(code, end).end()
+            run_type = SPRING_TYPE.search(SPRING_HEAD.match(code, run_end)[0]) is not None
+        following = run_end
+        if run_type:
+            prefix = path
+            continue
+        if match[1] == "Request":
+            methods = set(re.findall(r"RequestMethod\s*\.\s*([A-Z]+)", arguments)) & set(HTTP_METHODS) or {"ALL"}
+        else:
+            methods = {match[1].upper()}
+        nearest = bisect_left(response_body, max(0, match.start() - 400))
+        data = rest_controller or (
+            nearest < len(response_body) and response_body[nearest] + len("@ResponseBody") <= following
+        )
+        full = "/" + "/".join(part.strip("/") for part in (prefix, path) if part.strip("/"))
+        rows.append((methods, "REST" if data or rest_route(full) else "HTTP"))
+    return rows
+
+
+GO_HANDLE = re.compile(r'\.\s*(?:HandleFunc|Handle)\s*\(\s*"([^"\n]*)"')
+GO_ROUTE = re.compile(
+    r'\.\s*(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|Any|Get|Post|Put|Delete|Patch|Head|Options|All)\s*\(\s*"(/[^"\n]*)"'
+)
+
+
+def go_routes(text, code):
+    """(methods, kind) per net/http, Gin, Echo, chi or Fiber registration at a literal path."""
+    rows = []
+    for match in GO_HANDLE.finditer(text):
+        if code[match.start()].isspace():
+            continue
+        pattern = re.fullmatch(r"(?:([A-Z]+)\s+)?(\S*)", match[1])
+        if pattern and "/" in pattern[2]:
+            method = pattern[1] if pattern[1] in HTTP_METHODS else "ALL"
+            path = pattern[2][pattern[2].index("/"):]
+            rows.append(({method}, "REST" if rest_route(path) else "HTTP"))
+    for match in GO_ROUTE.finditer(text):
+        if code[match.start()].isspace():
+            continue
+        method = match[1].upper()
+        method = "ALL" if method in {"ANY", "ALL"} else method
+        rows.append(({method}, "REST" if rest_route(match[2]) else "HTTP"))
+    return rows
 
 
 LANGUAGES = {
@@ -263,6 +373,14 @@ FRAMEWORKS = {
     ("maven", "org.springframework.boot"): "Spring Boot",
     ("maven", "io.quarkus"): "Quarkus",
     ("maven", "io.micronaut"): "Micronaut",
+    ("maven", "io.ktor"): "Ktor",
+    ("go", "github.com/gin-gonic/gin"): "Gin",
+    ("go", "github.com/labstack/echo/v4"): "Echo",
+    ("go", "github.com/go-chi/chi/v5"): "chi",
+    ("go", "github.com/gofiber/fiber/v2"): "Fiber",
+    ("go", "github.com/gofiber/fiber/v3"): "Fiber",
+    ("go", "github.com/gorilla/mux"): "Gorilla mux",
+    ("go", "google.golang.org/grpc"): "gRPC",
     ("php", "laravel/framework"): "Laravel",
     ("php", "symfony/framework-bundle"): "Symfony",
 }
@@ -281,6 +399,7 @@ TEST_TOOLS = {
     ("maven", "junit"): "JUnit",
     ("maven", "org.junit.jupiter"): "JUnit",
     ("maven", "org.testng"): "TestNG",
+    ("go", "github.com/stretchr/testify"): "testify",
     ("php", "phpunit/phpunit"): "PHPUnit",
 }
 # The package itself is the problem, in every version, so this list needs no
@@ -522,6 +641,19 @@ def declared_packages(path, text):
         ):
             line = text.count("\n", 0, match.start()) + 1
             yield "maven", f"{match[1]}:{match[2]}", line
+    elif name == "go.mod":
+        block = False
+        for number, line in enumerate(text.splitlines(), 1):
+            line = line.split("//", 1)[0].strip()
+            if line.startswith("require ("):
+                block = True
+                continue
+            if block and line == ")":
+                block = False
+                continue
+            match = re.fullmatch(r"(?:require\s+)?([\w.~-]+(?:/[\w.~-]+)+)\s+v\S+", line)
+            if match and (block or line.startswith("require ")):
+                yield "go", match[1], number
     elif name in GRADLE_BUILD_FILES:
         for number, line in enumerate(text.splitlines(), 1):
             if not COMMENT_LINE.match(line):

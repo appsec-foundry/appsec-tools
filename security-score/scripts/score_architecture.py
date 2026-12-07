@@ -12,7 +12,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 import re
 
-from score_core import JS_EXTENSIONS, javascript_code, qualified
+from score_core import GRADLE_BUILD_FILES, JS_EXTENSIONS, JVM_EXTENSIONS, javascript_code, qualified
 from score_infrastructure import (
     PIPE_TO_SHELL,
     ci_file,
@@ -1402,10 +1402,10 @@ def python_password_input(tree):
 
 
 def sql_queries(checks):
-    """How recognized SQL query calls build their text, from the PY-SQL/JS-SQL checks."""
+    """How recognized SQL query calls build their text, from the SQL query checks."""
     counts, first = Counter(), None
     for row in checks:
-        if row["rule"] not in {"PY-SQL", "JS-SQL"}:
+        if row["rule"] not in {"PY-SQL", "JS-SQL", "JVM-SQL", "GO-SQL"}:
             continue
         for item in row.get("locations", []):
             counts[item["status"]] += 1
@@ -1500,8 +1500,8 @@ def password_hashing(checks):
             "line": item["line"],
         }
         for row in checks
-        if row["rule"] == "PASSWORD-HASH"
-        for item in row.get("locations", [])
+        if row["rule"] in {"PASSWORD-HASH", "SPRING-PASSWORD"}
+        for item in row.get("locations", []) if "detail" in item
     ]
     return sorted(rows, key=lambda row: (source_priority(row["file"]), row["line"]))
 
@@ -1572,6 +1572,14 @@ def describe(files, budget, checks=(), paths=()):
                 for name in names:
                     if name in dependencies:
                         add(trait, kind, name, path)
+        elif Path(path).name in {"pom.xml", "go.mod"} | GRADLE_BUILD_FILES or suffix in JVM_EXTENSIONS:
+            from score_languages import package_traits, source_traits
+
+            if origin(path) in OWN_CODE:
+                for trait, kind, name, line in [*package_traits(path, source["text"]), *source_traits(path, source["text"])]:
+                    # Maven and Gradle files often declare the same dependency.
+                    if not any(row["technology"] == name for row in traits[trait]):
+                        add(trait, kind, name, path, line)
         elif suffix in JS_EXTENSIONS:
             for number, line in enumerate(source["text"].splitlines(), 1):
                 if not re.match(r"\s*(?://|/?\*)", line) and JS_PASSWORD_INPUT.search(

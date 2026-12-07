@@ -29,6 +29,7 @@ try:
         RULES,
         RULE_VERSION,
         ScanLimit,
+        UNSUPPORTED_CODE_EXTENSIONS,
         VERSION,
         calculate,
         check_groups,
@@ -884,34 +885,11 @@ def run(options):
                 },
             }
     else:
-        unsupported_code = {
-            ".c",
-            ".cpp",
-            ".cc",
-            ".h",
-            ".hpp",
-            ".swift",
-            ".dart",
-            ".lua",
-            ".java",
-            ".kt",
-            ".scala",
-            ".go",
-            ".rs",
-            ".cs",
-            ".php",
-            ".rb",
-            ".vue",
-            ".svelte",
-            ".sh",
-            ".bash",
-            ".ps1",
-        }
         for exclusion in exclusions:
             if (
                 exclusion["reason"] == "excluded or unsupported"
                 and not excluded(exclusion["file"])
-                and Path(exclusion["file"]).suffix.lower() in unsupported_code
+                and Path(exclusion["file"]).suffix.lower() in UNSUPPORTED_CODE_EXTENSIONS
             ):
                 checks.append(
                     {

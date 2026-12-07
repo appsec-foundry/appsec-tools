@@ -4,10 +4,12 @@ Reports a repository security score and plain-language rating in one line, such
 as `59/100 (Bad)`. `--details` shows a colored overview with bars, grouped findings,
 evidence coverage and the tool version. Its areas are Architecture & isolation,
 Identity & access, Data & processing, Dependencies & supply chain, Deployment
-& operations, and AI & agents. Insufficient evidence leaves an area or the overall
-result Not assessed; AI & agents is Not applicable when no AI use is recognized.
+& operations, and AI & agents. Insufficient evidence leaves an area Not assessed;
+the overall result is then partial, such as `88/100 (Good, partial)`, or Not
+assessed. AI & agents is Not applicable when no AI use is recognized.
 
-It reads selected source and configuration with fixed rules, without model calls
+It reads Python, JavaScript/TypeScript, Java, Kotlin (including Spring Boot) and
+Go source plus selected configuration with fixed rules, without model calls
 or executing the target. The [scoring reference](references/subscores.md) explains
 the criteria, worked calculations and architecture limits. `--score` remains a
 compatibility alias; `--legacy-score` selects the previous 0–100/A–F output.
@@ -35,8 +37,10 @@ Unavailable evidence remains separate from that established weakness.
 
 The default output contains only the score and rating; `--score` is an alias.
 The overall number takes the lowest assessed subscore, subject to the overall
-evidence gate. Partial positive evidence alone does not establish a favorable
-overall result. Incomplete processing retains a nonzero exit status; details and
+evidence gate. If some areas stay unrated, the number is marked `partial`
+(`88/100 (Good, partial)`), because those areas could still lower it. A partial
+number needs at least one point deduction; positive evidence alone gives Not
+assessed. Values below 60 are conclusive and carry no partial label. Incomplete processing retains a nonzero exit status; details and
 structured output explain coverage. `security-score --version` explicitly shows the version and source commit.
 JSON/YAML contain no text banner; `--quiet` remains numeric. Use `--legacy-score`
 to retain the previous single-score JSON/YAML schema.
@@ -82,6 +86,19 @@ security-score /path/to/repository --json
 For a fixture with one explicitly disabled certificate check, Deployment is
 `59/100 · Bad · limited evidence`; other areas without evidence stay Not assessed.
 The compact output is `59/100 (Bad)`; details name certificate validation as the reason.
+
+A Spring Boot fixture whose only finding is `management.endpoints.web.exposure.include=*`
+shows `88/100 (Good, partial)`; details list the SPRING-EXPOSURE deduction under
+Deployment and leave the other areas Not assessed.
+
+Java and Kotlin checks cover JDBC, JPA, JdbcTemplate, MyBatis and Spring Data
+queries, command execution, deserialization, TLS verification, random values,
+hashes and JWT parsing. Spring Boot adds Spring Security defaults, CSRF, CORS and
+password encoders, Actuator and diagnostic exposure in `application*.properties`
+or `.yml`, and Thymeleaf unescaped output. Go checks cover `os/exec`, SQL calls,
+`InsecureSkipVerify`, random values, hashes, JWT parsing, `html/template`
+conversions, credentialed CORS and `net/http/pprof`. See the
+[technical reference](references/scoring.md#java-kotlin-spring-boot-and-go).
 
 `--details` shows grouped deductions and concrete control evidence, and shows
 recognized SSO server URLs (including realm paths) and artifact repositories such
@@ -265,8 +282,11 @@ for a partial result.
 - Findings are pattern matches, not confirmed vulnerabilities.
 - Not checked: login flows, access control, business logic, and known
   vulnerabilities in dependencies.
-- Application code is read for Python and JavaScript/TypeScript only. Other
-  languages get configuration checks at most.
+- Application code is read for Python, JavaScript/TypeScript, Java, Kotlin and
+  Go. Source in other languages, such as Ruby, PHP, C#, Scala, Groovy or JSP, is
+  not analyzed and keeps Architecture, Identity and Data limited; `--details`
+  names these files by language. Shell scripts do not limit the result.
+- Findings in test files count like other findings.
 - Secrets are found by fixed prefix or file name. A generic key or password in
   source code is not found.
 
@@ -304,7 +324,7 @@ pipx install --force --pip-args="--upgrade --force-reinstall --no-cache-dir" \
 Run from `security-score/`:
 
 ```sh
-python3 -B -m unittest test_security_score test_security_controls test_gitlab_remote test_auto_token test_http_proxy -v  # offline tests
+python3 -B -m unittest test_security_score test_security_controls test_languages test_gitlab_remote test_auto_token test_http_proxy -v  # offline tests
 python3 -B -m unittest test_packaging -v                              # build and install a wheel
 python3 scripts/score.py --verify-rules                               # rule examples
 ```

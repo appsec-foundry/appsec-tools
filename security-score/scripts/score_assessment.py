@@ -1,7 +1,7 @@
 """Evidence-qualified area subscores; legacy scoring is deliberately separate."""
 
 import ast
-from collections import defaultdict
+from collections import Counter, defaultdict
 from fractions import Fraction
 from pathlib import PurePosixPath
 import re
@@ -301,9 +301,9 @@ def assess(result, files, budget):
         entries = list(issues[name].values())
         value, breakdown, cap = deductions(entries)
         positive_basis = len(observed[name]) >= CONFIG["minimum_positive_criteria"] and not gaps[name]
-        serious = any(e["severity"] in {"high", "critical"} for e in entries)
-        # A demonstrated serious defect can be rated despite incomplete wider coverage.
-        assessable = serious or positive_basis
+        # Demonstrated weaknesses rate an area despite incomplete wider coverage; the
+        # value is then an upper bound. Positive evidence alone needs a full basis.
+        assessable = bool(entries) or positive_basis
         if not positive_basis:
             gaps[name].add("Insufficient independent control evidence for a positive assessment")
         if positive_basis and not entries:
@@ -317,6 +317,8 @@ def assess(result, files, budget):
             "id": name, "title": domain["title"], "applicable": True, "score": value if assessable else None,
             "rating": rating(value) if assessable else "Not assessed", "reason": reason,
             "coverage": "limited" if gaps[name] else "assessed static criteria",
+            # A bad value is conclusive; a better one with gaps could still drop.
+            "partial": assessable and bool(gaps[name]) and value >= CONFIG["ratings"][3][0],
             "controls": sorted(observed[name]), "gaps": sorted(gaps[name]),
             "breakdown": breakdown, "severity_cap": cap, "independent_weaknesses": len(entries),
             "limitations": list(domain.get("limitations", [])),
@@ -327,6 +329,19 @@ def assess(result, files, budget):
     if rated:
         worst = min(rated, key=lambda s: s["score"])
         overall = {"rating": worst["rating"], "reason": f"{worst['title']}: {worst['reason']}"}
+    elif (assessed := [s for s in subscores if s["score"] is not None]) and min(
+        assessed, key=lambda s: s["score"]
+    )["breakdown"]:
+        # Unrated areas could only lower the overall value, so the lowest rated area
+        # is an upper bound, labelled partial. It must rest on demonstrated
+        # deductions: partial positive evidence alone never yields an overall score.
+        worst = min(assessed, key=lambda s: s["score"])
+        applicable = sum(s["applicable"] for s in subscores)
+        overall = {
+            "rating": worst["rating"], "partial": True,
+            "reason": f"{worst['title']}: {worst['reason']} ({len(assessed)} of {applicable} areas rated; "
+                      "unrated areas could lower the score).",
+        }
     else:
         overall = {"rating": "Not assessed", "reason": "Some areas lack sufficient evidence for an overall assessment."}
     # Explicitly remove every legacy scalar/group index from this output contract.
@@ -352,7 +367,8 @@ def render(result, details=False, style=None):
     style = style or Style()
     values = [row["score"] for row in result["subscores"] if row["score"] is not None]
     value = min(values) if values and result["overall"]["rating"] != "Not assessed" else None
-    summary = "Not assessed" if value is None else f"{value}/100 ({rating(value)})"
+    label = ", partial" if result["overall"].get("partial") else ""
+    summary = "Not assessed" if value is None else f"{value}/100 ({rating(value)}{label})"
     summary = style.paint(summary, style.band(value), "bold")
     if not details:
         return summary
@@ -385,7 +401,7 @@ def render(result, details=False, style=None):
             style.paint(f"{row['title']:<{width}}", "bold") + "  "
             + style.paint(f"{points:>7}", style.band(row["score"]), "bold")
             + f"  {bar}  "
-            + style.paint(row["rating"], style.band(row["score"]))
+            + style.paint(row["rating"] + (", partial" if row.get("partial") else ""), style.band(row["score"]))
         )]
         groups = defaultdict(list)
         for item in row["breakdown"]:
@@ -467,6 +483,19 @@ def render(result, details=False, style=None):
     if exclusions:
         more = f", +{len(exclusions) - 1} more" if len(exclusions) > 1 else ""
         lines += note(style, f"{plural(len(exclusions), 'source item')} excluded ({safe(exclusions[0]['file'])}{more}).")
+    from score_overview import LANGUAGES  # only a --details render loads the overview
+
+    unsupported = Counter(
+        LANGUAGES.get(PurePosixPath(row["file"]).suffix.lower(), PurePosixPath(row["file"]).suffix.lower())
+        for row in result["checks"] if row["rule"] == "SOURCE-COVERAGE"
+    )
+    if unsupported:
+        languages = ", ".join(f"{safe(name)} {count}" for name, count in sorted(unsupported.items(), key=lambda p: (-p[1], p[0])))
+        total = sum(unsupported.values())
+        lines += note(style, f"{plural(total, 'source file')} in languages without rules {'was' if total == 1 else 'were'} "
+                             f"not analyzed ({languages}); Architecture, Identity and Data stay limited.")
+    if result["overall"].get("partial"):
+        lines += note(style, "Partial overall score: unrated areas could lower it.")
     if any(row["coverage"] == "limited" for row in result["subscores"]):
         lines += note(style, "Some areas lack sufficient evidence; runtime protection remains unverified.")
     lines += note(style, "All findings, calculations and check results: --json or --yaml.")
