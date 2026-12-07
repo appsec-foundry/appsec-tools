@@ -203,6 +203,8 @@ The default total time budget is 60 seconds; `--timeout` accepts 0.1–120 secon
 | Local inventory entries / retained remote tree entries | 3,000 |
 | Remote file-listing metadata, including all pages | 8 MiB |
 | Parallel selected-source requests | 8 |
+| Files per GitLab GraphQL source request | 50 |
+| GitLab GraphQL source response | 16 MiB |
 | Selected source file | 512 KiB |
 | Selected source per comparison side | 20 MiB |
 | Supplied patch | 4 MiB |
@@ -210,7 +212,7 @@ The default total time budget is 60 seconds; `--timeout` accepts 0.1–120 secon
 | Observations per side | 5,000 |
 | Retained relevance signals | 1,000 |
 
-Remote scans list files at the resolved commit and fetch only supported, non-excluded sources; no repository archive is downloaded or expanded. Requests reuse checked HTTPS connections within each worker. Public GitHub sources use `raw.githubusercontent.com` without API credentials; authenticated GitHub and GitLab sources use their respective APIs. Source selection and scanning prioritize package manifests, lockfiles and Dockerfiles, then application sources and build configuration, followed by tests, examples and assets. Ordering does not remove candidates from a complete scan.
+Remote scans list files at the resolved commit and fetch only supported, non-excluded sources; no repository archive is downloaded or expanded. Requests reuse checked HTTPS connections within each worker. Public GitHub sources use `raw.githubusercontent.com` without API credentials; authenticated GitHub sources use the REST API; GitLab sources are read through GraphQL in batches of 50 files, each verified against its listed Git object ID, with single REST reads for unverified files. Source selection and scanning prioritize package manifests, lockfiles and Dockerfiles, then application sources and build configuration, followed by tests, examples and assets. Ordering does not remove candidates from a complete scan.
 
 Remote entry-count and source-byte limits retain a bounded sample. A truncated tree or GitLab pagination stopped by the time/entry limit is recorded as incomplete coverage. Download timeouts and individual request failures retain other successful sources, including requests completed while workers settle at the selection deadline. Metadata size/format errors, unsafe paths, invalid object IDs and source size mismatches still fail without a result. These changes do not raise the file, byte, request-concurrency or metadata bounds. Authenticated API requests may also hit host rate limits. `coverage.files_downloaded`, `coverage.files_checked` and `coverage.selection_limits` identify the available sample; checked files are those with at least one rule outcome. Sampling under a time limit depends on network performance, so incomplete indices are not reproducible whole-repository assessments.
 

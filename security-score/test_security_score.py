@@ -4681,6 +4681,145 @@ class RemoteTests(unittest.TestCase):
             overall.check()
             self.assertEqual(overall.remaining(), 17)
 
+    def test_rate_limit_stops_further_source_downloads(self):
+        entries = [
+            {"path": f"app-{i}.py", "id": "b" * 40, "type": "blob", "mode": "100644"}
+            for i in range(10)
+        ]
+        read = mock.Mock(
+            side_effect=[
+                json.dumps(entries).encode(),
+                b"x",
+                remote.RateLimited("GitLab API rate limit reached (HTTP 429).", 429),
+            ]
+        )
+        with mock.patch.object(remote_sources, "MAX_PARALLEL", 1):
+            files, exclusions = remote_sources.select_files(
+                "gitlab.com", "group/project", "a" * 40, sources.Budget(), read
+            )
+        self.assertEqual(list(files), ["app-0.py"])
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(
+            exclusions[0],
+            {"file": "app-1.py", "reason": "API rate limit", "detail": "HTTP 429"},
+        )
+        self.assertEqual(len(exclusions), 9)
+        self.assertTrue(all(row["reason"] == "API rate limit" for row in exclusions))
+
+    @staticmethod
+    def graphql_entries(count):
+        sources_ = {f"app-{i:03}.py": f"value = {i}\n".encode() for i in range(count)}
+        entries = [
+            {
+                "path": path,
+                "id": remote_sources.blob_id(data, "b" * 40),
+                "type": "blob",
+                "mode": "100644",
+            }
+            for path, data in sources_.items()
+        ]
+        return sources_, entries
+
+    @staticmethod
+    def graphql_reader(sources_, entries, *, graphql=None):
+        oids = {row["path"]: row["id"] for row in entries}
+        calls = {"graphql": 0, "rest": 0}
+
+        def read(url, *, limit, accept=None, body=None, seconds=None):
+            if "/repository/tree" in url:
+                page = int(url.rsplit("page=", 1)[1])
+                return json.dumps(entries[(page - 1) * 100 : page * 100]).encode()
+            if url.endswith("/api/graphql"):
+                calls["graphql"] += 1
+                if graphql is not None:
+                    return graphql(calls["graphql"])
+                paths = json.loads(body)["variables"]["paths"]
+                nodes = [
+                    {"path": path, "oid": oids[path], "rawTextBlob": sources_[path].decode()}
+                    for path in paths
+                ]
+                return json.dumps(
+                    {"data": {"project": {"repository": {"blobs": {"nodes": nodes}}}}}
+                ).encode()
+            calls["rest"] += 1
+            oid = url.split("/blobs/")[1].split("/")[0]
+            return next(sources_[p] for p, o in oids.items() if o == oid)
+
+        return read, calls
+
+    def test_gitlab_sources_are_read_in_verified_graphql_batches(self):
+        sources_, entries = self.graphql_entries(120)
+        read, calls = self.graphql_reader(sources_, entries)
+        files, exclusions = remote_sources.select_files(
+            "gitlab.com", "group/project", "a" * 40, sources.Budget(), read, graphql=True
+        )
+        self.assertEqual(len(files), 120)
+        self.assertEqual(exclusions, [])
+        self.assertEqual(files["app-007.py"]["text"], "value = 7\n")
+        self.assertEqual(calls, {"graphql": 3, "rest": 0})
+
+    def test_graphql_content_must_match_the_listed_blob_id(self):
+        data = b"safe = True\n"
+        oid = remote_sources.blob_id(data, "b" * 40)
+        entries = [("a.py", oid, "100644", None), ("b.py", oid, "100644", None)]
+        nodes = [
+            {"path": "a.py", "oid": oid, "rawTextBlob": "safe = False\n"},
+            {"path": "b.py", "oid": oid, "rawTextBlob": "safe = True\n"},
+            {"path": "c.py", "oid": oid, "rawTextBlob": "safe = True\n"},
+        ]
+        read = mock.Mock(
+            return_value=json.dumps(
+                {"data": {"project": {"repository": {"blobs": {"nodes": nodes}}}}}
+            ).encode()
+        )
+        found = remote_sources.graphql_blobs(
+            "gitlab.com", "group/project", "a" * 40, entries, read
+        )
+        self.assertEqual(found, {"b.py": data})
+        self.assertEqual(read.call_args.args, ("https://gitlab.com/api/graphql",))
+        self.assertEqual(remote_sources.blob_id(b"", "b" * 40), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+
+    def test_unusable_graphql_is_not_retried_for_later_batches(self):
+        sources_, entries = self.graphql_entries(120)
+        read, calls = self.graphql_reader(
+            sources_, entries, graphql=lambda _: b'{"errors": [{"message": "no"}]}'
+        )
+        with mock.patch.object(remote_sources, "MAX_PARALLEL", 1):
+            files, exclusions = remote_sources.select_files(
+                "gitlab.com", "group/project", "a" * 40, sources.Budget(), read, graphql=True
+            )
+        self.assertEqual(len(files), 120)
+        self.assertEqual(exclusions, [])
+        self.assertEqual(calls, {"graphql": 1, "rest": 120})
+
+    def test_graphql_rate_limit_stops_all_source_requests(self):
+        sources_, entries = self.graphql_entries(120)
+
+        def limited(_):
+            raise remote.RateLimited("GitLab API rate limit reached (HTTP 429).", 429)
+
+        read, calls = self.graphql_reader(sources_, entries, graphql=limited)
+        with mock.patch.object(remote_sources, "MAX_PARALLEL", 1):
+            files, exclusions = remote_sources.select_files(
+                "gitlab.com", "group/project", "a" * 40, sources.Budget(), read, graphql=True
+            )
+        self.assertEqual(files, {})
+        self.assertEqual(calls, {"graphql": 1, "rest": 0})
+        self.assertEqual(len(exclusions), 120)
+        self.assertTrue(all(row["reason"] == "API rate limit" for row in exclusions))
+
+    def test_oversized_graphql_content_is_excluded_without_a_second_request(self):
+        sources_, entries = self.graphql_entries(2)
+        sources_["app-001.py"] = b"x" * (remote_sources.MAX_FILE + 1)
+        entries[1]["id"] = remote_sources.blob_id(sources_["app-001.py"], "b" * 40)
+        read, calls = self.graphql_reader(sources_, entries)
+        files, exclusions = remote_sources.select_files(
+            "gitlab.com", "group/project", "a" * 40, sources.Budget(), read, graphql=True
+        )
+        self.assertEqual(list(files), ["app-000.py"])
+        self.assertEqual(exclusions, [{"file": "app-001.py", "reason": "oversized"}])
+        self.assertEqual(calls, {"graphql": 1, "rest": 0})
+
     def test_deadline_retains_completed_requests_and_marks_unfetched_files(self):
         budget = sources.Budget()
         entries = [self.entry(f"app-{i}.py", size=1) for i in range(3)]

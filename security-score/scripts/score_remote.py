@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from score_core import RULES
-from score_sources import RemoteError, SourceError
+from score_sources import RateLimited, RemoteError, SourceError
 from score_remote_sources import select_files
 
 
@@ -266,10 +266,6 @@ def proxy_tunnel(raw_socket, proxy, target, port, budget):
         tunnel.sock = None
 
 
-class RateLimited(RemoteError):
-    pass
-
-
 def header_number(headers, name):
     """Header values come from the network: accept short plain decimals only."""
     value = headers(name)
@@ -324,11 +320,24 @@ def get(
     accept="application/json",
     connections=None,
     gitlab_host=None,
+    body=None,
+    seconds=5,
 ):
-    """Pin the checked IP at connect time, keep TLS host verification, and bound reads."""
+    """Pin the checked IP at connect time, keep TLS host verification, and bound reads.
+
+    A body is sent only as a read-only GitLab GraphQL query; every other request is a GET.
+    """
     parsed = urlsplit(url)
     host = parsed.hostname
     selected_gitlab = gitlab_host is not None and parsed.netloc == gitlab_host
+    graphql = body is not None
+    if graphql and (
+        parsed.path != "/api/graphql"
+        or parsed.query
+        or not (selected_gitlab or (gitlab_host is None and parsed.netloc == "gitlab.com"))
+        or not isinstance(body, bytes)
+    ):
+        raise SourceError("Rejected GitLab GraphQL destination.")
     if (
         parsed.scheme != "https"
         or (gitlab_host is not None and not selected_gitlab)
@@ -339,7 +348,7 @@ def get(
         raise SourceError("Rejected repository metadata or source destination.")
     if selected_gitlab:
         host, port = gitlab_destination(gitlab_host)
-        if not parsed.path.startswith("/api/v4/projects/"):
+        if not graphql and not parsed.path.startswith("/api/v4/projects/"):
             raise SourceError("Rejected GitLab API destination.")
     else:
         port = 443
@@ -400,7 +409,7 @@ def get(
                 return None, 0
         connection.sock.settimeout(min(5, budget.remaining()))
         deadline = threading.Timer(
-            min(5, budget.remaining()), interrupt_socket, (connection.sock, expired)
+            min(seconds, budget.remaining()), interrupt_socket, (connection.sock, expired)
         )
         deadline.daemon = True
         deadline.start()
@@ -410,13 +419,19 @@ def get(
             "Accept-Encoding": "identity",
         }
         if token and authority == token_host:
-            if host == "gitlab.com" or selected_gitlab:
+            if graphql:
+                headers["Authorization"] = "Bearer " + token
+            elif host == "gitlab.com" or selected_gitlab:
                 headers["PRIVATE-TOKEN"] = token
             else:
                 headers["Authorization"] = "Bearer " + token
         path = parsed.path + ("?" + parsed.query if parsed.query else "")
         attempted = True
-        connection.request("GET", path, headers=headers)
+        if graphql:
+            headers["Content-Type"] = "application/json"
+            connection.request("POST", path, body=body, headers=headers)
+        else:
+            connection.request("GET", path, headers=headers)
         response = connection.getresponse()
         if response.status in {301, 302, 303, 307, 308}:
             raise SourceError(
@@ -500,7 +515,7 @@ class SourceReader:
         self.caches = []
         self.lock = threading.Lock()
 
-    def __call__(self, url, *, limit, accept="application/json"):
+    def __call__(self, url, *, limit, accept="application/json", **request):
         if not hasattr(self.local, "connections"):
             self.local.connections = {}
             with self.lock:
@@ -514,6 +529,7 @@ class SourceReader:
             accept=accept,
             connections=self.local.connections,
             **self.destination,
+            **request,
         )
         if data is None:
             raise source_error(
@@ -1008,6 +1024,8 @@ def select_remote(options, budget):
             read,
             # Public files come from the raw host: no API quota, no token in transit.
             authenticated=bool(token) and not public,
+            # GitLab has no quota-free raw host: batch file contents per request.
+            graphql=host != "github.com",
         )
     finally:
         read.close()

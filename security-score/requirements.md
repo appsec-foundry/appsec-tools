@@ -142,7 +142,15 @@ Tests pin the exact behavior.
 
 - **REQ-29 — Declared LLM profile.** Report recognized provider API families, model identifiers, selected call options and model endpoint classes with source evidence in details and structured output, without score credit. Distinguish literal declarations from unresolved dynamic values, and do not infer the active model, service operator, deployment location or effective configuration from SDKs or unmerged configuration files. Expose only selected non-sensitive values, never prompts, credential-shaped model identifiers or endpoint credentials and query parameters.
 
-- **REQ-30 — Java, Kotlin, Spring Boot and Go.** Read Java, Kotlin and Go
+- **REQ-30 — Bounded host API usage.** Remote scans keep the number of host
+  API requests well below the number of selected files where the host allows
+  batching, because per-file requests exhaust host rate limits on large
+  repositories. Batched GitLab reads are read-only GraphQL queries to the
+  selected origin, and each file is used only if its content matches the listed
+  Git object ID. After a rate-limit response, the scan sends no further source
+  requests.
+
+- **REQ-31 — Java, Kotlin, Spring Boot and Go.** Read Java, Kotlin and Go
   application source and Maven, Gradle and `go.mod` declarations under the same
   evidence rules as Python and JavaScript/TypeScript, with Spring Boot data access,
   Spring Security and Actuator settings as the priority. Source the lexer cannot
