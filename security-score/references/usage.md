@@ -18,7 +18,7 @@ the coverage section retains parsing errors, exclusions and review counts.
 Unrated areas show a dash and their status without a score bar. Rated bars use
 the rating color only for the filled portion, with a dim remainder. A short
 scoring note explains the lowest assessed area, cumulative deductions and the
-zero lower bound; the overall evidence gate still applies.
+zero lower bound; values resting on incomplete evidence are marked partial.
 
 Profiles remain directly below their area. Runtime and commit summaries use
 explicit continuation lines when they exceed the available terminal width.
@@ -436,7 +436,7 @@ How to change rules and weights is described in the
 
 ## Security subscores
 
-Repository scans show only the overall number and plain-language rating by default, for example `59/100 (Bad)`. The number is the lowest assessed subscore when the overall evidence gate is met, never an average. While some areas stay unrated, a number resting on deductions is marked partial, such as `88/100 (Good, partial)`. `--details` shows the tool version and the six areas with colored bars and grouped findings. `--score` remains a compatible alias; `--legacy-score` selects the previous single score. Combine it with `--details`, `--json` or `--yaml`. See [criteria, endpoint profiles and compatibility](subscores.md).
+Repository scans show only the overall number and plain-language rating by default, for example `59/100 (Bad)`. The number is the lowest rated subscore, never an average. Unless every applicable area has complete evidence, the number is indicative and marked partial, such as `88/100 (Good, partial)`; only a repository without any evidence gives Not assessed. `--details` shows the tool version and the six areas with colored bars and grouped findings. `--score` remains a compatible alias; `--legacy-score` selects the previous single score. Combine it with `--details`, `--json` or `--yaml`. See [criteria, endpoint profiles and compatibility](subscores.md).
 
 Architecture scoring uses supported data-access boundary and isolation controls.
 See [automatic boundary coverage](subscores.md#automatic-data-access-boundaries)

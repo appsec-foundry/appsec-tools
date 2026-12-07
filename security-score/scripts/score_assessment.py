@@ -8,13 +8,22 @@ import re
 
 from score_calculation import POLICY, has_unknown
 from score_design import inspect as inspect_design
-from score_boundaries import inspect as inspect_boundaries
+from score_boundaries import inspect as inspect_boundaries, request_flows
 from score_style import safe
 
 
 CONFIG = POLICY["subscore_policy"]
 SEVERITIES = ("critical", "high", "medium", "low")
 RULES = {r["id"]: r for r in POLICY["rules"]}
+# Generic SQL observations that a resolved request-to-database boundary owns.
+BOUNDARY_SQL = {"JS-SQL", "PY-SQL", "JVM-SQL", "GO-SQL"}
+# Per ecosystem: the enforcement control that qualifies its other controls, and
+# the artifact-integrity control.
+SUPPLY_CHAIN_CONTROLS = {
+    "Node.js": ("node-locked-install", "node-artifact-integrity"),
+    "Python": ("python-locked-install", "python-artifact-hashes"),
+    "Gradle": ("gradle-locked-resolution", "gradle-artifact-integrity"),
+}
 
 
 def validate_policy():
@@ -35,6 +44,9 @@ def validate_policy():
         raise ValueError("Invalid subscore rating bands")
     if type(CONFIG["minimum_positive_criteria"]) is not int or CONFIG["minimum_positive_criteria"] < 2:
         raise ValueError("Positive ratings need independent control evidence")
+    weight = CONFIG["review_weight"]
+    if type(weight) not in (int, float) or not 0 < weight <= 1:
+        raise ValueError("Review hints must deduct a share of a confirmed finding")
     if [d["id"] for d in CONFIG["domains"]] != ["architecture", "identity", "data", "dependencies", "deployment", "ai"]:
         raise ValueError("Invalid subscore domains")
     if any(type(d.get("optional", False)) is not bool for d in CONFIG["domains"]):
@@ -64,8 +76,9 @@ def assignment(rule, area):
 class Context:
     """Read only already-selected sources; no import, evaluation or extra file reads."""
 
-    def __init__(self, files, budget):
+    def __init__(self, files, budget, commands=()):
         self.files, self.budget, self.cache = files, budget, {}
+        self.commands = set(commands)
 
     def at(self, finding):
         path = finding["file"]
@@ -100,6 +113,8 @@ class Context:
             return "neutral", "Fixed presentation cookie; no session credential is established."
         if rule not in CONFIG["candidate_rules"]:
             return "scored", "Explicit configuration or recognized control weakness."
+        if rule in {"JVM-EXEC", "GO-EXEC"} and (finding["file"], finding.get("line", 0)) in self.commands:
+            return "scored", "HTTP request data reaches the command in the same method."
         if rule == "PY-EXEC":
             relevant = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id in {"eval", "exec"}]
             if relevant and all(n.args and isinstance(n.args[0], ast.Constant) and isinstance(n.args[0].value, str) for n in relevant):
@@ -114,18 +129,27 @@ class Context:
 
 
 def deductions(issues):
-    """Same criterion: full deduction, then 1/2, 1/3, ...; no three-hit cutoff."""
+    """Same criterion: full deduction, then 1/2, 1/3, ...; no three-hit cutoff.
+
+    Review hints deduct the configured share of their severity and impose no
+    severity cap: they indicate, but do not establish, a weakness.
+    """
     groups = defaultdict(list)
     for issue in issues:
         groups[issue["criterion"]].append(issue)
     total, cap, rows = Fraction(0), 100, []
+    weight = Fraction(str(CONFIG["review_weight"]))
     for criterion, entries in sorted(groups.items()):
-        entries.sort(key=lambda r: (SEVERITIES.index(r["severity"]), r["file"], str(r.get("pointer", r.get("line", 0)))))
+        entries.sort(key=lambda r: (bool(r.get("review")), SEVERITIES.index(r["severity"]), r["file"], str(r.get("pointer", r.get("line", 0)))))
         for index, entry in enumerate(entries, 1):
-            points = CONFIG["deductions"][entry["severity"]]
-            total += Fraction(points, index)
-            cap = min(cap, CONFIG["caps"][entry["severity"]])
-            rows.append({**entry, "points": points, "divisor": index, "deduction": round(points / index, 3)})
+            points = Fraction(CONFIG["deductions"][entry["severity"]])
+            if entry.get("review"):
+                points *= weight
+            else:
+                cap = min(cap, CONFIG["caps"][entry["severity"]])
+            total += points / index
+            shown = int(points) if points.denominator == 1 else round(float(points), 3)
+            rows.append({**entry, "points": shown, "divisor": index, "deduction": round(float(points / index), 3)})
     # Round once, half upwards, using exact rational arithmetic.
     value = max(Fraction(0), min(Fraction(cap), 100 - total))
     rounded = (2 * value.numerator + value.denominator) // (2 * value.denominator)
@@ -134,11 +158,13 @@ def deductions(issues):
 
 def assess(result, files, budget):
     validate_policy()
-    context = Context(files, budget)
     issues, observed, gaps, hints = defaultdict(dict), defaultdict(set), defaultdict(set), []
+    reviews = defaultdict(dict)
     subset = bool(result["scope"].get("check_selection"))
     design = [] if subset else inspect_design(files, budget)
-    boundaries = [] if subset else inspect_boundaries(files, budget)
+    boundaries, commands = ([], set()) if subset else request_flows(files, budget)
+    boundaries = ([] if subset else inspect_boundaries(files, budget)) + boundaries
+    context = Context(files, budget, commands)
     boundary_locations = {(row["file"], row["line"]): row for row in boundaries if row["status"] != "unclear"}
     result["coverage"]["design_checks"] = [] if subset else ["DESIGN-CONTAINER-ISOLATION", "DESIGN-DATA-BOUNDARY"]
     design_paths = {r["file"] for r in design}
@@ -161,7 +187,7 @@ def assess(result, files, budget):
             continue
         if finding["rule"] == "IAC-PRIVILEGED" and finding["file"] in design_paths:
             continue  # The structured design check owns this component evidence.
-        if finding["rule"] in {"JS-SQL", "PY-SQL"} and (finding["file"], finding["line"]) in boundary_locations:
+        if finding["rule"] in BOUNDARY_SQL and (finding["file"], finding["line"]) in boundary_locations:
             boundary_locations[(finding["file"], finding["line"])].setdefault("related_rules", []).append(finding["rule"])
             continue  # The resolved boundary owns this operation; do not deduct twice.
         disposition, reason = context.classify(finding)
@@ -171,6 +197,14 @@ def assess(result, files, budget):
             hints.append({**row, "domain": domain, "disposition": disposition})
             if disposition == "review":
                 gaps[domain].add(f"{criterion}: context requires review")
+                key = (criterion, row["file"], row.get("line", 0))
+                current = reviews[domain].get(key)
+                if current is None:
+                    reviews[domain][key] = {**row, "rules": [row["rule"]], "review": True}
+                else:
+                    current["rules"].append(row["rule"])
+                    if SEVERITIES.index(row["severity"]) < SEVERITIES.index(current["severity"]):
+                        current["severity"] = row["severity"]
             continue
         key = (criterion, row["file"], row.get("line", 0))
         if key in issues[domain]:
@@ -203,7 +237,7 @@ def assess(result, files, budget):
         if row:
             row["rules"] += [rule for rule in sorted(set(rules)) if rule not in row["rules"]]
     for check in result["checks"]:
-        if check["rule"] in {"JS-SQL", "PY-SQL"} and check.get("locations"):
+        if check["rule"] in BOUNDARY_SQL and check.get("locations"):
             remaining = [item for item in check["locations"] if (check["file"], item["line"]) not in boundary_locations]
             if not remaining:
                 continue
@@ -252,11 +286,10 @@ def assess(result, files, budget):
                         "rule": "NPM-SOURCES", "files": sorted(unresolved),
                         "basis": "Matching manifest constraints and located registry artifacts with integrity in the npm lockfile.",
                     }]
-            install = "node-locked-install" if profile["ecosystem"] == "Node.js" else "python-locked-install"
+            install, integrity = SUPPLY_CHAIN_CONTROLS[profile["ecosystem"]]
             enforced = controls[install]["status"] == "supported"
             if not enforced:
                 gaps["dependencies"].add(f"{profile['ecosystem']}: locked installation enforcement is not established")
-            integrity = "node-artifact-integrity" if profile["ecosystem"] == "Node.js" else "python-artifact-hashes"
             if controls[integrity]["status"] != "supported":
                 gaps["dependencies"].add(f"{profile['ecosystem']}: artifact integrity is not established")
             for criterion, row in controls.items():
@@ -299,51 +332,49 @@ def assess(result, files, budget):
         if global_unknown and name in {"architecture", "identity", "data"}:
             gaps[name].add("Application source coverage is unresolved")
         entries = list(issues[name].values())
-        value, breakdown, cap = deductions(entries)
+        # A confirmed finding at the same criterion and location owns a review hint.
+        unconfirmed = [row for key, row in sorted(reviews[name].items(), key=lambda p: str(p[0])) if key not in issues[name]]
+        confirmed_value = deductions(entries)[0]
+        value, breakdown, cap = deductions(entries + unconfirmed)
         positive_basis = len(observed[name]) >= CONFIG["minimum_positive_criteria"] and not gaps[name]
-        # Demonstrated weaknesses rate an area despite incomplete wider coverage; the
-        # value is then an upper bound. Positive evidence alone needs a full basis.
-        assessable = bool(entries) or positive_basis
+        # Any evidence gives an indicative value; with gaps it is labelled partial.
+        assessable = bool(entries or unconfirmed or observed[name])
         if not positive_basis:
             gaps[name].add("Insufficient independent control evidence for a positive assessment")
+        order = lambda e: (SEVERITIES.index(e["severity"]), e["file"], str(e.get("pointer", e.get("line", 0))))
         if positive_basis and not entries:
             reason = "Recognized controls satisfy the assessed static criteria."
         elif entries:
-            strongest = min(entries, key=lambda e: (SEVERITIES.index(e["severity"]), e["file"], str(e.get("pointer", e.get("line", 0)))))
-            reason = strongest["title"]
+            reason = min(entries, key=order)["title"]
+        elif unconfirmed:
+            reason = f"{min(unconfirmed, key=order)['title']} (review hint)"
+        elif observed[name]:
+            reason = "Recognized controls found; the evidence is incomplete."
         else:
             reason = "Insufficient evidence to assess this area."
         subscores.append({
             "id": name, "title": domain["title"], "applicable": True, "score": value if assessable else None,
             "rating": rating(value) if assessable else "Not assessed", "reason": reason,
             "coverage": "limited" if gaps[name] else "assessed static criteria",
-            # A bad value is conclusive; a better one with gaps could still drop.
-            "partial": assessable and bool(gaps[name]) and value >= CONFIG["ratings"][3][0],
+            # Confirmed findings below the threshold are conclusive; any other value
+            # with gaps is indicative, as unconfirmed evidence could move it.
+            "partial": assessable and bool(gaps[name]) and confirmed_value >= CONFIG["ratings"][3][0],
             "controls": sorted(observed[name]), "gaps": sorted(gaps[name]),
             "breakdown": breakdown, "severity_cap": cap, "independent_weaknesses": len(entries),
             "limitations": list(domain.get("limitations", [])),
         })
-    bad = [s for s in subscores if s["score"] is not None and s["score"] < CONFIG["ratings"][3][0]]
     complete_basis = all(s["score"] is not None and not s["gaps"] for s in subscores if s["applicable"])
-    rated = bad or (subscores if complete_basis else [])
-    if rated:
-        worst = min(rated, key=lambda s: s["score"])
-        overall = {"rating": worst["rating"], "reason": f"{worst['title']}: {worst['reason']}"}
-    elif (assessed := [s for s in subscores if s["score"] is not None]) and min(
-        assessed, key=lambda s: s["score"]
-    )["breakdown"]:
-        # Unrated areas could only lower the overall value, so the lowest rated area
-        # is an upper bound, labelled partial. It must rest on demonstrated
-        # deductions: partial positive evidence alone never yields an overall score.
+    assessed = [s for s in subscores if s["score"] is not None]
+    if assessed:
+        # The lowest rated area gives the overall value. It is conclusive only on a
+        # complete basis or when confirmed findings alone put it below the threshold.
         worst = min(assessed, key=lambda s: s["score"])
-        applicable = sum(s["applicable"] for s in subscores)
-        overall = {
-            "rating": worst["rating"], "partial": True,
-            "reason": f"{worst['title']}: {worst['reason']} ({len(assessed)} of {applicable} areas rated; "
-                      "unrated areas could lower the score).",
-        }
+        overall = {"rating": worst["rating"], "reason": f"{worst['title']}: {worst['reason']}"}
+        if worst["partial"] or (worst["score"] >= CONFIG["ratings"][3][0] and not complete_basis):
+            overall["partial"] = True
+            overall["reason"] = f"{overall['reason'].rstrip('.')} ({'; '.join(partial_causes(subscores))})."
     else:
-        overall = {"rating": "Not assessed", "reason": "Some areas lack sufficient evidence for an overall assessment."}
+        overall = {"rating": "Not assessed", "reason": "No area has evidence for an assessment."}
     # Explicitly remove every legacy scalar/group index from this output contract.
     for key in ("score", "grade", "observed_score", "areas", "origin_groups"):
         result.pop(key, None)
@@ -354,6 +385,24 @@ def assess(result, files, budget):
     result["comparability"].update(scoring_version=CONFIG["version"], scoring_policy="area-subscores")
     result["verdict"] = "incomplete" if incomplete else "assessed" if complete_basis else "limited"
     return result
+
+
+def partial_causes(subscores):
+    """Why an overall value is only indicative, most decisive cause first."""
+    applicable = [s for s in subscores if s["applicable"]]
+    rated = [s for s in applicable if s["score"] is not None]
+    gaps = [gap for s in rated for gap in s["gaps"]]
+    review = "requires design or access-flow review"
+    causes = []
+    if len(rated) < len(applicable):
+        causes.append(f"{len(rated)} of {len(applicable)} areas rated")
+    if any(review in gap for gap in gaps):
+        causes.append("access to individual resources needs manual review")
+    if any(row.get("review") for s in rated for row in s["breakdown"]):
+        causes.append("review hints are unconfirmed")
+    if any(review not in gap and not gap.endswith("context requires review") for gap in gaps):
+        causes.append("some evidence is incomplete")
+    return causes
 
 
 def render(result, details=False, style=None):
@@ -405,12 +454,12 @@ def render(result, details=False, style=None):
         )]
         groups = defaultdict(list)
         for item in row["breakdown"]:
-            groups[tuple(item["rules"])].append(item)
+            groups[(tuple(item["rules"]), bool(item.get("review")))].append(item)
         ranked = sorted(groups.items(), key=lambda pair: (
             min(SEVERITIES.index(item["severity"]) for item in pair[1]),
             -sum(item["deduction"] for item in pair[1]), pair[0],
         ))
-        for rules, items in ranked[:3]:
+        for (rules, review), items in ranked[:3]:
             first = min(items, key=lambda item: (source_priority(item["file"]), str(item.get("pointer", item.get("line", 0)))))
             severity = min((item["severity"] for item in items), key=SEVERITIES.index)
             deduction = sum(item["deduction"] for item in items)
@@ -419,7 +468,7 @@ def render(result, details=False, style=None):
             title = first["reason"] if "DESIGN-CONTAINER-ISOLATION" in rules else first["title"]
             lines += entry(style, style.tag(severity), safe(title),
                            f"{', '.join(rules)} {style.dot} {location}{more}",
-                           suffix=f" (-{deduction:.1f} points)")
+                           suffix=f" (-{deduction:.1f} points{', review hint' if review else ''})")
         if len(ranked) > 3:
             hidden = sum(item["deduction"] for _, items in ranked[3:] for item in items)
             lines += note(style, f"+{len(ranked) - 3} more finding types (-{hidden:.1f} points).")
@@ -495,7 +544,8 @@ def render(result, details=False, style=None):
         lines += note(style, f"{plural(total, 'source file')} in languages without rules {'was' if total == 1 else 'were'} "
                              f"not analyzed ({languages}); Architecture, Identity and Data stay limited.")
     if result["overall"].get("partial"):
-        lines += note(style, "Partial overall score: unrated areas could lower it.")
+        causes = "; ".join(partial_causes(result["subscores"]))
+        lines += note(style, f"Partial overall score, indicative only: {causes}.")
     if any(row["coverage"] == "limited" for row in result["subscores"]):
         lines += note(style, "Some areas lack sufficient evidence; runtime protection remains unverified.")
     lines += note(style, "All findings, calculations and check results: --json or --yaml.")

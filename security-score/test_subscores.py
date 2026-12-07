@@ -126,12 +126,14 @@ app.websocket('/private-events', handler);
                     self.assertEqual(out.getvalue(), "59/100 (Bad)\n")
                     self.assertNotIn("Processing incomplete", err.getvalue())
 
-    def test_one_safe_pattern_does_not_award_a_subscore(self):
+    def test_one_safe_pattern_gives_only_a_partial_indication(self):
         status, result = self.invoke({"app.py": "import ast\nast.literal_eval(value)\n"})
         self.assertEqual(status, 2)
         self.assertEqual(len(result["subscores"]), 6)
-        self.assertTrue(all(row["score"] is None for row in result["subscores"]))
-        self.assertEqual(result["overall"]["rating"], "Not assessed")
+        data = self.area(result, "data")
+        self.assertEqual((data["score"], data["partial"]), (100, True))
+        self.assertTrue(all(row["score"] is None for row in result["subscores"] if row["id"] != "data"))
+        self.assertEqual((result["overall"]["rating"], result["overall"]["partial"]), ("Very good", True))
         self.assertFalse({"score", "observed_score", "grade", "areas", "origin_groups"} & result.keys())
 
     def test_confirmed_disable_retains_bad_rating_despite_missing_context(self):
@@ -178,7 +180,7 @@ app.websocket('/private-events', handler);
     def test_constant_dynamic_and_external_execution_have_distinct_evidence(self):
         for text, expected, disposition in (
             ("eval('1 + 1')", None, "neutral"),
-            ("eval(payload)", None, "review"),
+            ("eval(payload)", 80, "review"),  # high review hint: half of 41
             ("eval(input())", 59, None),
         ):
             with self.subTest(text=text):
@@ -191,10 +193,12 @@ app.websocket('/private-events', handler);
         files = {"app.py": "ast.literal_eval(value)\ncursor.execute('SELECT 1')\n"}
         _, result = self.invoke(files)
         self.assertEqual(self.area(result, "data")["score"], 100)
+        self.assertFalse(self.area(result, "data")["partial"])
+        # A review hint or a known gap leaves only a partial, indicative value.
         _, result = self.invoke({**files, "other.py": "eval(payload)\n"})
-        self.assertIsNone(self.area(result, "data")["score"])
+        self.assertEqual((self.area(result, "data")["score"], self.area(result, "data")["partial"]), (80, True))
         _, result = self.invoke(files, "--checks", "PY-EXEC,PY-SQL")
-        self.assertIsNone(self.area(result, "data")["score"])
+        self.assertEqual((self.area(result, "data")["score"], self.area(result, "data")["partial"]), (100, True))
 
     def test_new_ranges_make_small_deductions_and_fixes_visible(self):
         def row(severity, index):
@@ -202,6 +206,66 @@ app.websocket('/private-events', handler);
         self.assertEqual(assessment.deductions([row("low", 1)])[0], 97)
         self.assertEqual(assessment.deductions([row("medium", 1)])[0], 88)
         self.assertEqual(assessment.deductions([row("medium", 1), row("medium", 2)])[0], 82)
+
+    def test_review_hints_deduct_half_without_severity_cap(self):
+        def row(severity, index, review=True):
+            return {"criterion": "sample", "severity": severity, "file": "example", "line": index, "review": review}
+        value, rows, cap = assessment.deductions([row("high", 1)])
+        self.assertEqual((value, cap, rows[0]["points"], rows[0]["deduction"]), (80, 100, 20.5, 20.5))
+        self.assertEqual(assessment.deductions([row("critical", 1)])[:3:2], (70, 100))
+        # A confirmed finding comes first in its criterion and keeps its cap.
+        value, rows, cap = assessment.deductions([row("high", 1), row("high", 2, review=False)])
+        self.assertEqual((value, cap, [r.get("review") for r in rows]), (49, 59, [False, True]))
+
+    def test_review_weight_is_validated(self):
+        for weight in (0, -0.5, 1.5, True, "0.5", None):
+            with self.subTest(weight=weight), patch.dict(assessment.CONFIG, review_weight=weight):
+                with self.assertRaises(ValueError):
+                    assessment.validate_policy()
+
+    def test_java_sql_concatenation_alone_gives_a_partial_indication(self):
+        text = 'class R { void f(String u) { em.createQuery("SELECT a FROM t WHERE u = " + u); } }\n'
+        _, result = self.invoke({"src/main/java/app/R.java": text})
+        data = self.area(result, "data")
+        self.assertEqual((data["score"], data["partial"], data["independent_weaknesses"]), (80, True, 0))
+        self.assertEqual([(r["rules"], r["review"]) for r in data["breakdown"]], [(["JVM-SQL"], True)])
+        self.assertIn("(review hint)", data["reason"])
+        self.assertTrue(result["overall"]["partial"])
+        self.assertEqual(score.render(result), "80/100 (Good, partial)")
+        details = score.render(result, details=True, style=Style(color=False, unicode=False, width=200))
+        self.assertIn("-20.5 points, review hint", details)
+        self.assertIn("Partial overall score, indicative only: 1 of 5 areas rated;", details)
+        self.assertIn("review hints are unconfirmed", details)
+
+    def test_review_driven_value_below_threshold_stays_partial(self):
+        _, result = self.invoke({"app.py": "eval(payload)\n" * 5})
+        data = self.area(result, "data")
+        self.assertLess(data["score"], 60)
+        self.assertTrue(data["partial"])
+        self.assertTrue(result["overall"]["partial"])
+
+    def test_confirmed_value_below_threshold_stays_conclusive(self):
+        _, result = self.invoke({"app.py": "eval(input())\neval(payload)\n"})
+        data = self.area(result, "data")
+        self.assertEqual(data["score"], 49)  # 59 confirmed, then the hint at 20.5 / 2
+        self.assertFalse(data["partial"])
+        self.assertNotIn("partial", result["overall"])
+        self.assertEqual(score.render(result), "49/100 (Very bad)")
+
+    def test_partial_reason_names_its_causes(self):
+        def area(score_value, gaps=(), review=False, applicable=True):
+            return {"applicable": applicable, "score": score_value, "gaps": list(gaps),
+                    "breakdown": [{"review": True}] if review else []}
+
+        causes = assessment.partial_causes([
+            area(100, ["resource-authorization: requires design or access-flow review"]),
+            area(80, ["injection: context requires review"], review=True),
+            area(None), area(None, applicable=False),
+        ])
+        self.assertEqual(causes, ["2 of 3 areas rated", "access to individual resources needs manual review",
+                                  "review hints are unconfirmed"])
+        self.assertEqual(assessment.partial_causes([area(100, ["Gradle: artifact integrity is not established"])]),
+                         ["some evidence is incomplete"])
 
     def test_design_defect_limits_overall_despite_safe_implementation(self):
         pod = {"apiVersion": "v1", "kind": "Pod", "spec": {
@@ -229,7 +293,7 @@ app.websocket('/private-events', handler);
         self.assertIn("privileges", area["controls"])
         self.assertTrue(area["limitations"])
         self.assertFalse(any("requires design or access-flow review" in gap for gap in area["gaps"]))
-        self.assertEqual(result["overall"]["rating"], "Not assessed")
+        self.assertEqual((result["overall"]["rating"], result["overall"]["partial"]), ("Very good", True))
 
     def test_malformed_design_values_never_create_positive_evidence(self):
         for value in ({"apiVersion": []}, {"apiVersion": "v1", "kind": {}},
@@ -254,10 +318,13 @@ app.websocket('/private-events', handler);
         self.assertIn("59/100 (Bad)", text)
         self.assertEqual(text.count("░"), 4)
 
-    def test_compact_output_never_promotes_partial_positive_evidence_to_an_overall_score(self):
-        for files in ({"README.md": "Example\n"}, {"app.py": "ast.literal_eval(value)\ncursor.execute('SELECT 1')\n"}):
+    def test_compact_output_labels_partial_positive_evidence(self):
+        for files, expected in (
+            ({"README.md": "Example\n"}, "Not assessed"),
+            ({"app.py": "ast.literal_eval(value)\ncursor.execute('SELECT 1')\n"}, "100/100 (Very good, partial)"),
+        ):
             _, result = self.invoke(files)
-            self.assertEqual(score.render(result), "Not assessed")
+            self.assertEqual(score.render(result), expected)
 
     def test_detail_output_groups_repeated_findings_and_retains_full_json_evidence(self):
         _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n" * 20})
@@ -463,6 +530,48 @@ class EndpointTests(Invocation, unittest.TestCase):
 
 
 class ArchitectureAndSupplyChainTests(Invocation, unittest.TestCase):
+    def gradle_files(self):
+        return {
+            "settings.gradle": 'rootProject.name = "example"\n',
+            "build.gradle": 'plugins { id "java" }\ndependencyLocking {\n    lockAllConfigurations()\n}\n'
+                            'dependencies {\n    implementation "org.example:lib:1.0.0"\n}\n',
+            "gradle.lockfile": "org.example:lib:1.0.0=compileClasspath\n",
+            "gradle/verification-metadata.xml": '<?xml version="1.0"?>\n<verification-metadata/>\n',
+            "src/main/java/app/A.java": "class A {}\n",
+        }
+
+    def gradle_controls(self, result):
+        profile = next(p for p in result["architecture"]["supply_chain"] if p["ecosystem"] == "Gradle")
+        return {row["criterion"]: row["status"] for row in profile["controls"]}
+
+    def test_gradle_locking_and_verification_give_a_complete_dependency_basis(self):
+        _, result = self.invoke(self.gradle_files())
+        dependencies = self.area(result, "dependencies")
+        self.assertEqual((dependencies["score"], dependencies["partial"], dependencies["gaps"]), (100, False, []))
+        self.assertEqual(dependencies["controls"], ["gradle-artifact-integrity", "gradle-locked-resolution"])
+        details = score.render(result, details=True, style=Style(color=False, unicode=False, width=200))
+        self.assertIn("Gradle dependency checks", details)
+        self.assertIn("All configurations locked", details)
+
+    def test_gradle_controls_need_enforcement_and_unrelaxed_verification(self):
+        cases = (
+            ("no lockfile", {"gradle.lockfile": None}, "gradle-locked-resolution"),
+            ("locking not declared", {"build.gradle": 'dependencies {\n    implementation "org.example:lib:1.0.0"\n}\n'}, "gradle-locked-resolution"),
+            ("lenient lock mode", {"build.gradle": 'dependencyLocking {\n    lockAllConfigurations()\n    lockMode = LockMode.LENIENT\n}\n'
+                                                   'dependencies {\n    implementation "org.example:lib:1.0.0"\n}\n'}, "gradle-locked-resolution"),
+            ("CI rewrites locks", {".github/workflows/b.yml": "on: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n"
+                                                             "      - run: ./gradlew build --write-locks\n"}, "gradle-locked-resolution"),
+            ("no verification metadata", {"gradle/verification-metadata.xml": None}, "gradle-artifact-integrity"),
+            ("lenient verification", {"gradle.properties": "org.gradle.dependency.verification=lenient\n"}, "gradle-artifact-integrity"),
+        )
+        for label, changes, criterion in cases:
+            with self.subTest(label):
+                files = {**self.gradle_files(), **changes}
+                _, result = self.invoke({path: text for path, text in files.items() if text is not None})
+                self.assertEqual(self.gradle_controls(result)[criterion], "not_assessed")
+                dependencies = self.area(result, "dependencies")
+                self.assertTrue(dependencies["score"] is None or dependencies["partial"])  # never complete
+
     def test_terraform_declared_cloud_resources_region_backend_and_controls(self):
         source = '''provider "aws" {
   region = "eu-central-1"
@@ -638,7 +747,7 @@ resource "google_sql_database_instance" "db" {
         files = self.node_files()
         files["package-lock.json"] = files["package-lock.json"].replace('"version": "1.0.0"', '"version": "9.0.0", "version": "1.0.0"')
         _, result = self.invoke(files)
-        self.assertIsNone(self.area(result, "dependencies")["score"])
+        self.assertTrue(self.area(result, "dependencies")["partial"])
         controls = result["architecture"]["supply_chain"][0]["controls"]
         self.assertNotEqual(next(c["status"] for c in controls if c["criterion"] == "node-artifact-integrity"), "supported")
 
@@ -662,7 +771,7 @@ resource "google_sql_database_instance" "db" {
             files = {"requirements.txt": "example==1.0.0" + suffix + "\n",
                      "Dockerfile": "FROM scratch\nRUN pip install --require-hashes -r requirements.txt\n"}
             _, result = self.invoke(files)
-            self.assertIsNone(self.area(result, "dependencies")["score"])
+            self.assertTrue(self.area(result, "dependencies")["partial"])
             self.assertTrue(any("artifact integrity" in gap for gap in self.area(result, "dependencies")["gaps"]))
 
     def test_terraform_tags_examples_and_duplicate_flags_do_not_establish_controls(self):

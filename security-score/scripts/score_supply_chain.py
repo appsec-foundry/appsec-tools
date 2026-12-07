@@ -152,7 +152,88 @@ def inspect(files, paths, budget):
             control("python-artifact-hashes", hashes, "Each assessed pinned requirement carries a SHA-256 or SHA-512 artifact hash.", locations if hashes == "supported" else []),
             control("python-locked-install", "supported" if enforced else "not_assessed", "CI or container builds declare hash-enforced pip installation or a locked uv operation.", [{"file": p, "line": n} for p, n in enforced]),
         ]})
+    gradle = gradle_profile(files, paths, budget)
+    if gradle:
+        profiles.append(gradle)
     return profiles
+
+
+GRADLE_BUILDS = {"build.gradle", "build.gradle.kts"}
+GRADLE_SETTINGS = {"settings.gradle", "settings.gradle.kts"}
+# Build invocations that rewrite lock state or relax artifact verification.
+GRADLE_LOCK_BYPASS = re.compile(r"--(?:write|update)-locks\b")
+GRADLE_VERIFY_BYPASS = re.compile(
+    r"--dependency-verification(?:=|\s+)(?:lenient|off)\b|-Dorg\.gradle\.dependency\.verification=(?:lenient|off)\b"
+    r"|(?m:^\s*org\.gradle\.dependency\.verification\s*[=:]\s*(?:lenient|off)\b)"
+)
+
+
+def gradle_profile(files, paths, budget):
+    """Dependency locking and verification metadata of Gradle builds.
+
+    Gradle fails a build whose resolution differs from a present lock state, and
+    verifies every artifact once gradle/verification-metadata.xml exists. That
+    file is recognized by its path: it is often larger than the per-file read
+    limit, so trusted-artifact rules inside it are not resolved.
+    """
+    builds = []
+    for path, source in sorted(files.items()):
+        if PurePosixPath(path).name in GRADLE_BUILDS and origin(path) in {"source", "build"}:
+            budget.check()
+            if re.search(r"(?m)^\s*dependencies\s*\{", source["text"]):
+                builds.append((path, source["text"]))
+    if not builds:
+        return None
+    listed = set(paths)
+    lock_bypass, verify_bypass = [], []
+    for path, source in sorted(files.items()):
+        properties = PurePosixPath(path).name == "gradle.properties"
+        if properties or ci_file(path) or container_build_file(PurePosixPath(path).name):
+            budget.check()
+            text = source["text"]
+            for pattern, found in ((GRADLE_LOCK_BYPASS, lock_bypass), (GRADLE_VERIFY_BYPASS, verify_bypass)):
+                match = None if properties and pattern is GRADLE_LOCK_BYPASS else pattern.search(text)
+                if match:
+                    found.append({"file": path, "line": text.count("\n", 0, match.start()) + 1})
+
+    def joined(directory, name):
+        return name if str(directory) == "." else f"{directory}/{name}"
+
+    def root(path):
+        for directory in PurePosixPath(path).parents:
+            if any(joined(directory, name) in listed for name in GRADLE_SETTINGS):
+                return directory
+        return PurePosixPath(path).parent
+
+    locking = [
+        source["text"] for path, source in files.items() if PurePosixPath(path).name in GRADLE_BUILDS
+        and re.search(r"\b(?:allprojects|subprojects)\s*\{", source["text"])
+    ]
+    locked, verified, locks = [], [], []
+    for path, text in builds:
+        directory = PurePosixPath(path).parent
+        lock = joined(directory, "gradle.lockfile")
+        if lock in listed:
+            locks.append({"file": lock, "line": 1})
+        declared = bool(re.search(r"\blockAllConfigurations\s*\(\s*\)", text)) or any(
+            re.search(r"\blockAllConfigurations\s*\(\s*\)", shared) for shared in locking
+        )
+        lenient = re.search(r"\bLockMode\s*\.\s*LENIENT\b", text) or any(re.search(r"\bLockMode\s*\.\s*LENIENT\b", t) for t in locking)
+        locked.append({"file": path, "line": 1} if declared and not lenient and lock in listed else None)
+        metadata = joined(root(path), "gradle/verification-metadata.xml")
+        verified.append({"file": metadata, "line": 1} if metadata in listed else None)
+    enforced = all(locked) and not lock_bypass
+    integrity = all(verified) and not verify_bypass
+    unique_verified = list({row["file"]: row for row in verified if row}.values())
+    return {"ecosystem": "Gradle", "controls": [
+        control("gradle-lockfiles", "observed" if locks else "not_assessed", "Lockfile presence; locking enforcement is a separate check.", locks),
+        control("gradle-locked-resolution", "supported" if enforced else "not_assessed",
+                "Every inspected Gradle build with dependencies locks all configurations beside a gradle.lockfile, and no build invocation rewrites the locks.",
+                [row for row in locked if row] if enforced else lock_bypass),
+        control("gradle-artifact-integrity", "supported" if integrity else "not_assessed",
+                "gradle/verification-metadata.xml exists for every inspected build root and verification is not relaxed; its trusted-artifact rules are not read.",
+                unique_verified if integrity else verify_bypass),
+    ]}
 
 
 def state(values):

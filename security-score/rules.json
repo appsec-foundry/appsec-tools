@@ -4301,7 +4301,7 @@
     ]
   },
   "subscore_policy": {
-    "version": 5,
+    "version": 6,
     "deductions": {
       "critical": 61,
       "high": 41,
@@ -4341,6 +4341,7 @@
       ]
     ],
     "minimum_positive_criteria": 2,
+    "review_weight": 0.5,
     "workflow_criteria": ["python-version-pins", "node-locked-install", "node-artifact-integrity"],
     "domains": [
       {

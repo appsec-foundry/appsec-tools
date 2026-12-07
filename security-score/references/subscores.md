@@ -24,7 +24,7 @@ Technology inventories, SSO server names, artifact repository URLs and
 positive-only observations do not establish a score.
 
 Each subscore reports its supported criteria and evidence gaps. A positive rating
-requires at least two independent recognized control criteria, no unresolved
+without the partial label requires at least two independent recognized control criteria, no unresolved
 checks in the area, a complete source selection and the full check catalog.
 Repeated evidence for the same criterion cannot satisfy that minimum twice.
 This qualifies the **assessed static criteria**, not all application behavior.
@@ -33,16 +33,21 @@ Since subscore policy version 2, Architecture is scored automatically for suppor
 static criteria. The absence of a complete manual architecture review is recorded
 under `limitations`, not added as a permanently failing evidence gate. Explicit
 container isolation and privilege restrictions are independent control criteria.
-Positive scores still require sufficient evidence, complete processing and no
+Unlabelled positive scores still require sufficient evidence, complete processing and no
 unresolved applicable checks. A concrete serious architecture weakness can
 establish a negative score despite wider gaps. Identity still requires wider
 resource-authorization evidence for a favorable rating; overall coverage remains
 separate from the numeric assessment.
 
-Since subscore policy version 5, any scored deduction rates an area despite wider
-evidence gaps; review hints do not. The value is then an upper bound: more
-evidence could only lower it. A value of 60 or more with gaps is labelled
-**partial**; a lower value is conclusive and carries no label. For example, one
+Since subscore policy version 6, any evidence rates an area despite wider
+evidence gaps: a scored deduction, a review hint or one recognized control
+criterion. Review hints deduct `review_weight` (0.5) times their severity
+deduction and impose no severity cap; a confirmed finding of the same criterion
+and location takes precedence. A value with gaps is labelled **partial** and is
+indicative only: more evidence or a resolved review hint could change it. A value
+below 60 from scored deductions alone is conclusive and carries no label; one that
+needs review hints to fall below 60 stays partial. An area with only unresolved
+checks or required-review gaps stays **Not assessed**. For example, one
 explicitly disabled certificate-validation check gives Deployment
 **59/100 · Bad · limited evidence**, and one Spring Boot Actuator `*` exposure
 gives Deployment **88/100 · Good, partial**, while other areas can remain
@@ -51,15 +56,16 @@ keeps exit status 1. Known findings are never converted into a successful scan.
 
 Application source in a language without rules, such as Ruby, PHP, C#, Scala,
 Groovy or JSP, leaves Architecture, Identity and Data with an unresolved
-source-coverage gap: they are rated only from scored deductions, and a value of
-60 or more is then partial. `--details` names these
+source-coverage gap: any value there is partial unless scored deductions alone
+put it below 60. `--details` names these
 files by language. Shell and PowerShell scripts do not count as application source.
 
 ## Context-sensitive observations
 
 - Python `eval('1 + 1')` establishes no external input and adds no deduction.
   `eval(input())` establishes an interactive-input-to-execution flow and deducts
-  as high severity. `eval(payload)` remains a review hint until input trust is known.
+  as high severity. `eval(payload)` remains a review hint until input trust is known;
+  it deducts 20.5 points (Data **80/100**, partial).
 - Other unresolved execution, SQL, deserialization and output candidates retain
   their locations as review hints. The supported boundary patterns below are
   deliberately narrower than general whole-program taint analysis.
@@ -107,8 +113,8 @@ and divisor for every contribution.
 | One high weakness in each of two areas | Both 59 | Both affected areas remain visible, without a numeric average. |
 
 These are documented, example-calibrated policy values, not measured attack
-probabilities or an empirically validated risk scale. A numeric index is withheld
-when its evidence gate is unmet; the available deductions and findings remain
+probabilities or an empirically validated risk scale. An area without any evidence
+has no number; the available deductions and findings remain
 in details. Fixes cannot increase deductions, and additional satisfied checks
 cannot cancel them.
 
@@ -121,14 +127,12 @@ cannot cancel them.
 | 50–59 | Bad |
 | 0–49 | Very bad |
 
-The overall verdict takes the worst supported negative rating, with its main
-reason. A favorable overall verdict requires sufficient evidence in all applicable
-areas. Compact text shows the lowest assessed subscore as the overall number
-when the overall evidence gate is met, for example `59/100 (Bad)`: an area below
-60 or sufficient evidence in all applicable areas. Otherwise, if the lowest rated
-area has deductions, it becomes a partial overall number, such as
-`88/100 (Good, partial)`, with `overall.partial: true` and the number of rated
-areas in the reason. Rated areas without deductions alone give Not assessed.
+The overall verdict takes the lowest rated area, with its main reason. It is
+conclusive, for example `59/100 (Bad)`, when all applicable areas have a complete
+basis or when that area falls below 60 from scored deductions alone. Otherwise it
+is a partial overall number, such as `88/100 (Good, partial)`, with
+`overall.partial: true` and the number of rated areas in the reason. Only when no
+area has any evidence is the overall result Not assessed.
 This is a minimum, not an average or another independently calculated score.
 Coverage never changes point weights.
 
@@ -229,8 +233,10 @@ Policy version 2 adds `DESIGN-DATA-BOUNDARY` evidence for complete TypeScript
 sources with Express `Request` parameters and recognized named Sequelize/pg query
 receivers. The inspector follows one selected relative database export, including
 a simple constructor factory and typed setter, and one unchanged local value
-alias. Source code is never imported or executed, and unselected modules are not
-read. Comments, strings, unrelated query methods, shadowed bindings, patch
+alias. Policy version 6 adds the same evidence for Java, Kotlin and Go request
+handlers within one method; see the
+[language reference](scoring.md#java-kotlin-spring-boot-and-go). Source code is
+never imported or executed, and unselected modules are not read. Comments, strings, unrelated query methods, shadowed bindings, patch
 fragments and malformed lexical/bracket context cannot establish protection.
 
 Direct request-field interpolation or concatenation into SQL is a high-severity
@@ -241,8 +247,8 @@ sanitizers are outside this bounded analysis. A finding describes the observed
 unsafe construction, not verified exploitability. A constant query without a
 request data flow earns no boundary credit.
 
-Generic JS-SQL evidence and the resolved boundary at the same file/line share one
-owner and one deduction. `boundary_evidence` retains source, query and database
+Generic JS-SQL, PY-SQL, JVM-SQL or GO-SQL evidence and the resolved boundary at the
+same file/line share one owner and one deduction. `boundary_evidence` retains source, query and database
 locations without source snippets or request values. Incomplete source coverage
 still blocks favorable ratings, while recognized weaknesses remain rated.
 Custom check subsets do not run supplemental boundary or container inspection.
@@ -253,7 +259,7 @@ windows; arbitrary call chains and nested callback flows remain outside scope.
 | --- | ---: | --- |
 | One direct HTTP input embedded in SQL | 59 (Bad) | A concrete data-access boundary weakness is sufficient for a negative assessment. |
 | Two independent unsafe request-to-query locations | 39 (Very bad) | Both locations contribute; generic SQL detections are not counted again. |
-| One parameter-bound HTTP query | Not assessed alone | One supported criterion cannot establish a complete positive basis. |
+| One parameter-bound HTTP query | 100, partial | One supported criterion gives an indication but no complete positive basis. |
 | Explicit independent container isolation and privilege restrictions | 100 for supported static criteria | Wider architecture limitations remain separate and visible in structured output. |
 | Framework/database inventory alone | Not assessed | Presence is not control evidence. |
 
@@ -325,6 +331,7 @@ Dependency profiles distinguish these controls:
 | --- | --- | --- |
 | Node.js | npm manifest/workspace declarations versus lock entries; resolved stable exact/caret/tilde versions; well-formed registry SHA integrity; matching `npm ci`; declared lifecycle scripts. | Other version expressions and Yarn/pnpm lock contents remain unresolved. Hash declarations are not downloaded-artifact verification. |
 | Python | Exact requirements pins, SHA-256/SHA-512 hash declarations, and hash-enforced pip installation referencing the assessed requirements. | Includes/dynamic inputs and uv/Poetry/Pipenv lock contents remain unresolved. `uv sync --locked`/`--frozen` is recognized as a declaration when its lockfile exists, without asserting lock integrity. |
+| Gradle | `lockAllConfigurations()` in each `build.gradle(.kts)` with dependencies (or a shared `allprojects`/`subprojects` block) beside a `gradle.lockfile`; `gradle/verification-metadata.xml` at the build root. `LockMode.LENIENT`, `--write-locks`/`--update-locks` in CI or container builds, and lenient or disabled dependency verification in `gradle.properties` or on the command line remove the respective control. | `verification-metadata.xml` is recognized by its path, because it often exceeds the read limit; its trusted-artifact rules are not checked. Lock contents are not compared with the declarations. Maven has no built-in lock or artifact-hash mechanism, so Maven builds get no profile. |
 
 Positive supply-chain evidence requires both recognized artifact integrity and an
 applicable locked-install declaration. Inconsistent npm manifests/resolved versions

@@ -152,9 +152,9 @@ Java (`.java`), Kotlin (`.kt`) and Go (`.go`) files pass through a lexer that ma
 | GO-CORS | medium | Credentialed CORS with an origin function returning true or a reflected `Origin` header. A `*` origin list stays unclear. |
 | GO-PPROF | medium | A `net/http/pprof` import, which registers `/debug/pprof` on the default mux. |
 
-As for Python and JavaScript, JVM-SQL, JVM-EXEC, JVM-DESERIALIZE, SPRING-TEMPLATE, GO-SQL, GO-EXEC and GO-HTML are candidate rules: in the area subscores their findings are review hints without point deductions, because input trust is not established. The other rules deduct points. Maven, Gradle and `go.mod` declarations feed the architecture profile (persistence, authentication, templates), and Spring `formLogin` counts as local password login. Below `src/main/`, Java package directories such as `samples` do not make main code an example; `*_test.go` files count as tests.
+As for Python and JavaScript, JVM-SQL, JVM-EXEC, JVM-DESERIALIZE, SPRING-TEMPLATE, GO-SQL, GO-EXEC and GO-HTML are candidate rules: in the area subscores their findings are review hints, because input trust is not established; since subscore policy version 6 they deduct half the points of a confirmed finding and the area stays partial. Within one method, a request value that reaches the SQL text or command is a confirmed finding instead: Spring `@RequestParam`, `@PathVariable`, `@RequestHeader` and `@CookieValue` parameters of a text type, `HttpServletRequest.getParameter`/`getHeader`, and Go `net/http` (`URL.Query().Get`, `FormValue`, `PathValue`, `Header.Get`, chi `URLParam`, mux `Vars`), gin, echo and fiber request accessors, directly or through one unchanged local variable. SQL flows become `DESIGN-DATA-BOUNDARY` findings in Architecture that own the JVM-SQL/GO-SQL observation; literal SQL with the request value passed as a separate argument or bound with a `set...` call is positive evidence. Command flows turn the JVM-EXEC/GO-EXEC observation into a scored finding. A preceding condition on the value (other than an empty or null check), a validation annotation such as `@Pattern`, a reassignment or a helper call leaves the flow for review. Numeric parameters cannot carry SQL text and are not sources. The other rules deduct points. Maven, Gradle and `go.mod` declarations feed the architecture profile (persistence, authentication, templates), and Spring `formLogin` counts as local password login. Below `src/main/`, Java package directories such as `samples` do not make main code an example; `*_test.go` files count as tests.
 
-Not covered: JSP, Gradle Kotlin scripts (`.kts`), GORM `Where`/`Order` arguments, cross-file data flows, the request-to-database boundary analysis (JavaScript/TypeScript only), and Go dependency checks such as lockfile presence (DEP-LOCK).
+Not covered: JSP, Gradle Kotlin scripts (`.kts`), GORM `Where`/`Order` arguments, cross-file and cross-method data flows, request bodies bound to objects, and Go dependency checks such as lockfile presence (DEP-LOCK).
 
 ## Maintaining the rules
 
@@ -257,3 +257,12 @@ without rules now does, while shell and PowerShell scripts no longer do. Any
 scored deduction rates an area, not only high or critical ones, and the overall
 result can be a partial number. Repositories with Java, Kotlin or Go code can
 receive new findings and numbers where earlier versions showed Not assessed.
+
+Subscore policy version 6 rates an area from any evidence, including one
+recognized control or a review hint. Review hints deduct `review_weight` (0.5)
+of their severity deduction without a severity cap. Repositories that showed Not
+assessed can now show a partial number, and areas with review hints can show
+lower values than before; complete assessments are unchanged. The same version
+adds the Java/Kotlin/Go request flows and the Gradle supply-chain profile
+described above: injectable request flows now deduct fully, and Gradle builds
+can establish a complete Dependencies basis.

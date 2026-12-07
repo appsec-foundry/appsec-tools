@@ -22,9 +22,9 @@ Tests pin the exact behavior.
   chain, including GitLab CI. Terraform stays a narrow set; a full policy catalog is
   left to dedicated tools.
 
-- **REQ-03 — Compact score and detailed overview.** For repository assessments, show only the overall 0–100 score and its plain-language rating by default. Use the lowest assessed subscore as the overall score; serious weaknesses must limit the result. While some areas remain unrated, show the lowest rated subscore as a partial overall score, labelled partial, only when it rests on recognized deductions: unrated areas could still lower it, and positive evidence alone never yields an overall score. A value below 60 is conclusive and not labelled partial. With `--details`, show the area subscores, evidence and calculation in a clear, colored overview with bars, and include the tool version. Changes retain a separate security-relevance assessment without a numeric score.
+- **REQ-03 — Compact score and detailed overview.** For repository assessments, show only the overall 0–100 score and its plain-language rating by default. Use the lowest rated subscore as the overall score; serious weaknesses must limit the result. An uncertain number is preferred to none: label it partial unless all applicable areas have a complete basis or confirmed deductions alone put it below 60. Review hints deduct a reduced, centrally configured share without a severity cap and never make a value conclusive. Only when no area has any evidence is the overall result Not assessed. With `--details`, show the area subscores, evidence and calculation in a clear, colored overview with bars, and include the tool version. Changes retain a separate security-relevance assessment without a numeric score.
 
-- **REQ-04 — Evidence and limits.** Distinguish findings, supported controls, unknowns and exclusions, and report coverage and incomplete checks separately from ratings. Leave areas without sufficient evidence unassessed; recognized deductions rate an area despite wider gaps. Application source in a language without rules leaves the application areas limited instead of being ignored; shell scripts do not. Positive ratings require evidence of effective protection. Technology presence, high scores and absence of findings do not establish safety, and missing evidence does not establish low change relevance.
+- **REQ-04 — Evidence and limits.** Distinguish findings, supported controls, unknowns and exclusions, and report coverage and incomplete checks separately from ratings. Leave areas without any evidence unassessed; a scored finding, a review hint or a recognized control rates an area despite wider gaps, labelled partial where those gaps could change it. Application source in a language without rules leaves the application areas limited instead of being ignored; shell scripts do not. Unlabelled positive ratings require evidence of effective protection; a partial number does not establish it. Technology presence, high scores and absence of findings do not establish safety, and missing evidence does not establish low change relevance.
 
 - **REQ-05 — Fast and bounded.** Repository scans use a default budget of about 60 seconds with bounded processing. Retain available evidence when processing is incomplete and state what was not covered.
 
@@ -147,4 +147,8 @@ Tests pin the exact behavior.
   evidence rules as Python and JavaScript/TypeScript, with Spring Boot data access,
   Spring Security and Actuator settings as the priority. Source the lexer cannot
   read reliably, such as an unterminated literal, leaves its checks unclear
-  instead of clean.
+  instead of clean. A recognized request value that reaches SQL text or a command
+  within one method is a finding, not a review hint, and owns the generic
+  observation at that location; a preceding validation or transformation leaves
+  it for review. Gradle dependency locking and verification metadata count as
+  supply-chain controls only when the build does not relax them.

@@ -1,13 +1,16 @@
-"""Bounded Express-to-database flows from already selected source files.
+"""Bounded request-to-database flows from already selected source files.
 
-Recognize typed Express request parameters, SQL
-interpolation/concatenation, and explicit Sequelize/pg parameter binding. Follow
-one relative database export and one unchanged local request-value alias. No
-project imports, calls, extra file reads, or claims about whole-program flows.
+Express: typed request parameters, SQL interpolation/concatenation and explicit
+Sequelize/pg parameter binding, following one relative database export and one
+unchanged local request-value alias. Java, Kotlin and Go: request values within
+one method that reach SQL text or a command (see request_flows). No project
+imports, calls, extra file reads, or claims about whole-program flows.
 """
 
 from pathlib import PurePosixPath
 import re
+
+from score_languages import LITERAL
 
 
 NAME = r"[A-Za-z_$][\w$]{0,127}"
@@ -320,3 +323,379 @@ def inspect(files, budget):
                             "database_declaration": declaration,
                         })
     return observations
+
+
+# --- Java, Kotlin and Go ------------------------------------------------------
+#
+# Same-method flows only: a Spring request parameter, a servlet request accessor
+# or a Go net/http, gin, echo or fiber request accessor that reaches SQL text or
+# a command, directly or through one unchanged local variable. Numeric and other
+# non-text parameters cannot carry SQL or command text and are not sources.
+
+SPRING_SOURCES = {"RequestParam", "PathVariable", "RequestHeader", "CookieValue"}
+NEUTRAL_ANNOTATIONS = SPRING_SOURCES | {"NotNull", "NotBlank", "NotEmpty", "Nullable", "NonNull", "Valid"}
+TEXT_TYPES = {"String", "String?", "CharSequence", "CharSequence?", "java.lang.String"}
+JVM_SOURCE_TOKEN = re.compile(r"@(?:RequestParam|PathVariable|RequestHeader|CookieValue)\b|\bServletRequest\b|\bHttpServletRequest\b")
+JVM_HEAD = re.compile(r"\s*(?:throws\s+[\w.,\s]{1,300}?|:\s*[\w.<>?,\s]{1,300}?)?\s*\{")
+GO_FUNC = re.compile(r"\bfunc\s*(?:\([^()]{0,300}\)\s*)?(?:[A-Za-z_]\w*\s*)?(?:\[[^\[\]]{0,300}\]\s*)?\(")
+GO_REQUEST = {
+    "http": (r"\*\s*http\s*\.\s*Request", r"{r}\s*\.\s*(?:URL\s*\.\s*Query\s*\(\s*\)\s*\.\s*Get|FormValue|PostFormValue|PathValue|Header\s*\.\s*Get)\s*\([^()]*\)"
+             r"|chi\s*\.\s*URLParam\s*\(\s*{r}\s*,[^()]*\)|mux\s*\.\s*Vars\s*\(\s*{r}\s*\)\s*\[[^\[\]]*\]"),
+    "gin": (r"\*\s*gin\s*\.\s*Context", r"{r}\s*\.\s*(?:Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader)\s*\([^()]*\)"),
+    "echo": (r"echo\s*\.\s*Context", r"{r}\s*\.\s*(?:QueryParam|Param|FormValue)\s*\([^()]*\)"),
+    "fiber": (r"\*\s*fiber\s*\.\s*Ctx", r"{r}\s*\.\s*(?:Query|Params|FormValue)\s*\([^()]*\)"),
+}
+SERVLET_ACCESSOR = r"{r}\s*\.\s*(?:getParameter|getHeader|getQueryString|getPathInfo)\s*\([^()]*\)"
+FORMAT_CALL = re.compile(r"(?:String\s*\.\s*format|fmt\s*\.\s*Sprintf|MessageFormat\s*\.\s*format)\s*\(")
+FORMATTED = re.compile(r"(\"[^\"\n]*\"|\"\"\"[^\"]*\"\"\")\s*\.\s*(?:formatted|format)\s*\(")
+# Checks that only reject empty or missing values do not restrict content.
+PRESENCE_CHECK = (
+    r"{n}\s*(?:==|!=)\s*(?:\"\"|null|nil)|(?:\"\"|null|nil)\s*(?:==|!=)\s*{n}"
+    r"|{n}\s*\??\.\s*(?:isEmpty|isBlank|isNullOrEmpty|isNullOrBlank)\s*\(\s*\)"
+    r"|(?:StringUtils|Strings|ObjectUtils)\s*\.\s*(?:isEmpty|isBlank|hasText|hasLength|isNotEmpty|isNotBlank|isNullOrEmpty)\s*\(\s*{n}\s*\)"
+    r"|len\s*\(\s*{n}\s*\)\s*(?:==|!=|>|<|>=|<=)\s*0"
+)
+PRESENCE = re.compile(PRESENCE_CHECK.format(n=r"[A-Za-z_]\w*"))
+IDENTIFIER = re.compile(r"(?<![\w.$])[A-Za-z_]\w*")
+# Reassignment, compound assignment or builder append of a name.
+CHANGE = re.compile(r"(?<![\w.$])([A-Za-z_]\w*)\s*(?:=(?!=)|\+=|:=|\+\+|--|\.\s*(?:append|WriteString|Write)\s*\()")
+BINDING_CALL = re.compile(r"\.\s*set(?:String|NString|Object|Parameter|Long|Int|Integer)?\s*\(")
+MAX_DEPTH = 8  # nested operands beyond this stay unresolved
+JVM_PREPARED = {"prepareStatement", "prepareCall", "createQuery", "createNativeQuery", "createSQLQuery"}
+
+
+def innermost(spans, positions):
+    """Index of the innermost span containing each position; spans nest or are disjoint."""
+    events = sorted([(start, 0, index) for index, (start, _) in enumerate(spans)]
+                    + [(position, 1, index) for index, position in enumerate(positions)])
+    stack, result = [], [None] * len(positions)
+    for position, kind, index in events:
+        while stack and spans[stack[-1]][1] < position:
+            stack.pop()
+        if kind == 0:
+            stack.append(index)
+        else:
+            result[index] = stack[-1] if stack else None
+    return result
+
+
+def strip_parens(source, start, end):
+    """Trimmed span without redundant enclosing parentheses."""
+    code = source.code
+    while True:
+        while start < end and code[start].isspace():
+            start += 1
+        while end > start and code[end - 1].isspace():
+            end -= 1
+        if not (start < end and code[start] == "(" and source.closing(start) == end - 1):
+            return start, end
+        start, end = start + 1, end - 1
+
+
+class Method:
+    """One declaration with request sources: names, accessor and its body span."""
+
+    def __init__(self, source, head, body, names, accessor, mentions):
+        self.source, self.head, self.body = source, head, body
+        self.names, self.accessor, self.mentions = set(names), accessor, set(mentions)
+        self.locals, self.guards, self.bindings = {}, {}, []
+        start, end = body
+        section = source.code[start + 1:end]
+        if not source.afford(len(section)):
+            return
+        # One index per body: a search per name made crafted bodies quadratic.
+        changes = {}
+        for match in CHANGE.finditer(source.code, start + 1, end):
+            changes[match[1]] = match.start(1)  # the last change of each name
+        for name in list(self.names):
+            if name in changes:
+                self.names.discard(name)
+                self.mentions.add(name)  # a changed value needs review, not silence
+        declarations = {}
+        for match in re.finditer(
+            r"(?:\b(?:final\s+)?(?:String|CharSequence|var|val)\s+|(?:^|[;{}\n])[ \t]*(?:var[ \t]+)?)"
+            r"([A-Za-z_]\w*)(?:\s*:\s*String\??|[ \t]+string)?\s*(:=|=(?!=))",
+            section,
+        ):
+            declarations.setdefault(match[1], []).append((start + 1 + match.start(1), start + 1 + match.end()))
+        for depth in (0, 1):  # request aliases first, then text built from them
+            for name, offsets in declarations.items():
+                if len(offsets) != 1 or name in self.names or name in self.locals:
+                    continue
+                at, value_start = offsets[0]
+                if changes.get(name, at) > at:
+                    continue
+                value_end = source.statement_end(value_start)
+                if not source.afford(value_end - value_start):
+                    return
+                kind = self.kind(value_start, value_end)
+                if kind == "value" or (depth and kind in {"literal", "constructed"}):
+                    self.locals[name] = (kind, value_start, value_end)
+                if self.uses(value_start, value_end):
+                    self.mentions.add(name)
+        for match in re.finditer(r"\bif\b\s*(\()?", section):
+            opening = start + 1 + match.end() - 1
+            if match[1]:
+                closing = source.closing(opening)
+            else:
+                brace = source.code.find("{", opening, end)
+                closing = None if brace < 0 else brace
+            if closing is None or not source.afford(closing - opening):
+                continue
+            condition = PRESENCE.sub(" ", source.code[opening:closing + 1])
+            for name in IDENTIFIER.findall(condition):
+                self.guards.setdefault(name, start + 1 + match.start())  # first guard per name
+        for match in BINDING_CALL.finditer(section):
+            spans = source.arguments(start + 1 + match.end() - 1)
+            if spans and len(spans) >= 2 and self.kind(*spans[-1]) == "value":
+                self.bindings.append(start + 1 + match.start())
+
+    def value(self, piece):
+        return piece in self.names or (piece in self.locals and self.locals[piece][0] == "value") or bool(
+            self.accessor and self.accessor.fullmatch(piece)
+        )
+
+    def used(self, start, end):
+        """Request-derived names in code[start:end]."""
+        return {name for name in IDENTIFIER.findall(self.source.code, start, end)
+                if name in self.mentions or name in self.names}
+
+    def uses(self, start, end):
+        piece = self.source.code[start:end]
+        return bool(self.accessor and self.accessor.search(piece)) or bool(self.used(start, end)) or self.templates_use(start, end)
+
+    def templates_use(self, start, end):
+        names = self.mentions | self.names
+        for match in re.finditer(r"\$\{([^{}]*)\}|\$([A-Za-z_]\w*)", self.source.text[start:end]):
+            if self.source.is_code(start + match.start()) and (match[2] or match[1].strip()) in names:
+                return True
+        return False
+
+    def kind(self, start, end, depth=0):
+        """value, constructed (literal text with request values), literal or other."""
+        source = self.source
+        start, end = strip_parens(source, start, end)
+        piece = source.code[start:end]
+        if not piece or depth > MAX_DEPTH:
+            return "other"
+        if self.value(piece):
+            return "value"
+        if LITERAL.fullmatch(piece):
+            parts = list(re.finditer(r"\$\{([^{}]*)\}|\$([A-Za-z_]\w*)", source.text[start:end]))
+            parts = [m for m in parts if source.is_code(start + m.start())]
+            if not parts:
+                return "literal"
+            return "constructed" if all(self.value((m[2] or m[1]).strip()) for m in parts) else "other"
+        operands = source.parts(start, end)
+        if operands:
+            kinds = [self.kind(*span, depth=depth + 1) for span in operands]
+            if all(kind in {"literal", "value", "constructed"} for kind in kinds):
+                return "constructed" if set(kinds) - {"literal"} else "literal"
+            return "other"
+        call = FORMAT_CALL.match(piece) or FORMATTED.match(piece)
+        if call and source.closing(start + call.end() - 1) == end - 1:
+            spans = source.arguments(start + call.end() - 1) or []
+            if FORMAT_CALL.match(piece):
+                if not spans or self.kind(*spans[0], depth=depth + 1) != "literal":
+                    return "other"
+                spans = spans[1:]
+            kinds = [self.kind(*span, depth=depth + 1) for span in spans]
+            if kinds and all(kind in {"literal", "value"} for kind in kinds):
+                return "constructed" if "value" in kinds else "literal"
+            return "other"
+        if piece in self.locals:
+            return self.locals[piece][0]
+        return "other"
+
+    def guarded(self, position, names):
+        """A preceding condition, other than a presence check, reads one of names."""
+        return any(self.guards.get(name, position) < position for name in names)
+
+
+def jvm_methods(source):
+    code, heads = source.code, []
+    tokens = [match.start() for match in JVM_SOURCE_TOKEN.finditer(code)]
+    if not tokens:
+        return []
+    source.closing(0)
+    parens = [(opening, closing) for opening, closing in source.closings.items() if code[opening] == "("]
+    seen = set()
+    for index in innermost(parens, tokens):
+        if index is None or index in seen:
+            continue
+        seen.add(index)
+        opening, closing = parens[index]
+        before = re.search(r"([A-Za-z_]\w*)\s*$", code[max(0, opening - 128):opening])
+        if not before or before[1] in {"if", "for", "while", "switch", "catch", "synchronized", "when", "return", "new"}:
+            continue
+        head = JVM_HEAD.match(code, closing + 1)
+        if not head:
+            continue
+        brace = head.end() - 1
+        end = source.closing(brace)
+        if end is None:
+            continue
+        names, mentions, accessors = set(), set(), []
+        for start, stop in source.arguments(opening) or []:
+            parameter = code[start:stop]
+            annotations = set(re.findall(r"@([\w.]+)", parameter))
+            bare = re.sub(r"@[\w.]+(?:\s*\([^()]*\))?", " ", parameter).strip()
+            java = re.fullmatch(r"(?:final\s+)?([\w.]+(?:\s*<[^<>]*>)?\??)\s+([A-Za-z_]\w*)", bare)
+            kotlin = re.fullmatch(r"(?:va[lr]\s+)?([A-Za-z_]\w*)\s*:\s*([\w.]+(?:\s*<[^<>]*>)?\??)(?:\s*=.*)?", bare, re.S)
+            kind, name = (java[1], java[2]) if java else (kotlin[2], kotlin[1]) if kotlin else (None, None)
+            if name is None:
+                continue
+            if kind.rstrip("?").endswith("ServletRequest"):
+                accessors.append(SERVLET_ACCESSOR.format(r=re.escape(name)))
+            elif annotations & SPRING_SOURCES and kind in TEXT_TYPES:
+                (names if annotations <= NEUTRAL_ANNOTATIONS else mentions).add(name)
+        if names or mentions or accessors:
+            accessor = re.compile("|".join(f"(?:{a})" for a in accessors)) if accessors else None
+            heads.append(Method(source, opening, (brace, end), names, accessor, mentions))
+    return heads
+
+
+def go_methods(source):
+    code, heads = source.code, []
+    for match in GO_FUNC.finditer(code):
+        opening = match.end() - 1
+        closing = source.closing(opening)
+        if closing is None:
+            continue
+        brace = re.compile(r"[^{};\n]{0,300}?\{").match(code, closing + 1)
+        if not brace:
+            continue
+        end = source.closing(brace.end() - 1)
+        if end is None:
+            continue
+        accessors = []
+        for start, stop in source.arguments(opening) or []:
+            parameter = code[start:stop]
+            for pattern, accessor in GO_REQUEST.values():
+                found = re.fullmatch(rf"([A-Za-z_]\w*)\s+{pattern}", parameter)
+                if found:
+                    accessors.append(accessor.format(r=re.escape(found[1])))
+        if accessors:
+            accessor = re.compile("|".join(f"(?:{a})" for a in accessors))
+            heads.append(Method(source, opening, (brace.end() - 1, end), (), accessor, ()))
+    return heads
+
+
+def sql_sinks(source, go):
+    """(position, SQL argument index, method name, spans) like the score_languages detectors."""
+    from score_languages import GO_DB_RECEIVER, GO_SQL_INDEX, JDBC_RECEIVER, SQL_GENERIC, SQL_SPECIFIC
+
+    code = source.code
+    if go:
+        for match in re.finditer(r"(?:(\w+)\s*)?\.\s*(" + "|".join(GO_SQL_INDEX) + r")\s*\(", code):
+            receiver, method = match[1] or "", match[2]
+            if re.search(r"(?i)stmt|statement", receiver) or (receiver and not GO_DB_RECEIVER.search(receiver)):
+                continue
+            if not receiver and method in {"Select", "Get", "SelectContext", "GetContext"}:
+                continue
+            yield match.start(), GO_SQL_INDEX[method], method, match.end() - 1
+        return
+    names = "|".join(sorted(SQL_SPECIFIC | SQL_GENERIC))
+    for match in re.finditer(r"(?:(\w+)\s*\??\.\s*)?\b(" + names + r")\s*\(", code):
+        if match[2] in SQL_GENERIC and not (match[1] and JDBC_RECEIVER.search(match[1])):
+            continue
+        yield match.start(), 0, match[2], match.end() - 1
+
+
+def command_sinks(source, go):
+    from score_languages import alias_pattern, go_alias, go_imports, vector_elements
+
+    if go:
+        aliases = go_alias(go_imports(source), "os/exec")
+        if not aliases:
+            return
+        for match in re.finditer(alias_pattern(aliases) + r"Command(Context)?\s*\(", source.code):
+            spans = source.arguments(match.end() - 1)
+            if spans:
+                yield match.start(), spans[1:] if match[1] else spans
+        return
+    for match in re.finditer(r"\bgetRuntime\s*\(\s*\)\s*\.\s*exec\s*\(|(?<![\w.])(?:new\s+)?ProcessBuilder\s*\(", source.code):
+        spans = source.arguments(match.end() - 1)
+        if spans:
+            yield match.start(), vector_elements(source, spans)
+
+
+def request_flows(files, budget):
+    """DESIGN-DATA-BOUNDARY rows for Java, Kotlin and Go, plus (file, line) of
+    command calls that receive request text. A file whose work allowance runs
+    out contributes nothing; its generic observations remain review hints."""
+    from score_core import GO_EXTENSIONS, JVM_EXTENSIONS
+    from score_languages import Source, brace_code
+
+    rows, commands = [], set()
+    for path in sorted(files):
+        suffix = PurePosixPath(path).suffix.lower()
+        if suffix not in JVM_EXTENSIONS | GO_EXTENSIONS:
+            continue
+        budget.check()
+        source_file = files[path]
+        if source_file.get("fragment") or source_file.get("fragments"):
+            continue
+        text = source_file.get("text", "")
+        try:
+            source = Source(text, brace_code(text, suffix))
+        except SyntaxError:
+            continue
+        go = suffix in GO_EXTENSIONS
+        methods = go_methods(source) if go else jvm_methods(source)
+        if not methods:
+            continue
+        found, flows = [], set()
+        bodies = [method.body for method in methods]
+        sinks = list(sql_sinks(source, go))
+        for (position, index, name, opening), owner in zip(sinks, innermost(bodies, [s[0] for s in sinks])):
+            budget.check()
+            if owner is None:
+                continue
+            method = methods[owner]
+            spans = source.arguments(opening)
+            if not spans or len(spans) <= index:
+                continue
+            kind = method.kind(*spans[index])
+            used = method.used(*spans[index]) | set(IDENTIFIER.findall(source.code, *spans[index])) & set(method.locals)
+            local = source.code[slice(*strip_parens(source, *spans[index]))]
+            if local in method.locals:
+                _, value_start, value_end = method.locals[local]
+                if not source.afford(value_end - value_start):
+                    break
+                used |= method.used(value_start, value_end)
+            status = reason = None
+            if kind in {"value", "constructed"}:
+                if method.guarded(position, used):
+                    status, reason = "unclear", "A preceding request validation or transformation needs review."
+                else:
+                    status, reason = "violated", "HTTP request data is embedded in SQL text across the data-access boundary."
+            elif kind == "literal":
+                bound = any(method.kind(*span) == "value" or method.uses(*span) for span in spans[index + 1:])
+                if bound or (name in JVM_PREPARED and any(position < at < method.body[1] for at in method.bindings)):
+                    status, reason = "satisfied", "HTTP request values are passed separately from literal SQL text."
+            elif method.uses(*spans[index]) or local in method.mentions:
+                status, reason = "unclear", "A request-to-database transformation needs review."
+            if status:
+                line = source.line(position)
+                found.append({
+                    "rule": RULE, "criterion": "query-binding", "status": status, "file": path, "line": line,
+                    "severity": "high", "area": "architecture", "certainty": "source-flow", "reason": reason,
+                    "source": {"file": path, "line": source.line(method.head)},
+                })
+        sinks = list(command_sinks(source, go))
+        for (position, elements), owner in zip(sinks, innermost(bodies, [s[0] for s in sinks])):
+            budget.check()
+            if owner is None:
+                continue
+            method = methods[owner]
+            names = set()
+            for span in elements:
+                names |= set(IDENTIFIER.findall(source.code, *span))
+            if any(method.kind(*span) in {"value", "constructed"} for span in elements) and not method.guarded(position, names):
+                flows.add((path, source.line(position)))
+        if source.exhausted:
+            continue  # fail to review hints, never to partial evidence
+        rows += found
+        commands |= flows
+    return rows, commands

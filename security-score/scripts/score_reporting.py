@@ -751,6 +751,9 @@ SUPPLY_CHAIN_LABELS = {
     "python-version-pins": ("Exact versions", {"supported": "Pinned requirements", "weakness": "Includes unpinned requirements"}),
     "python-artifact-hashes": ("Artifact hashes", {"supported": "Declared for inspected requirements"}),
     "python-locked-install": ("Locked installation", {"supported": "Hash-enforced or locked install declared"}),
+    "gradle-lockfiles": ("Lockfile", {"observed": "Found"}),
+    "gradle-locked-resolution": ("Locked resolution", {"supported": "All configurations locked"}),
+    "gradle-artifact-integrity": ("Artifact hashes", {"supported": "Verification metadata present"}),
 }
 
 

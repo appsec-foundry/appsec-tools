@@ -248,7 +248,7 @@ class IntegrationTests(Invocation, unittest.TestCase):
         self.assertEqual(self.area(result, "deployment")["score"], 88)
         self.assertTrue(self.area(result, "deployment")["partial"])
         self.assertEqual(score.render(result), "88/100 (Good, partial)")
-        self.assertIn("unrated areas could lower", result["overall"]["reason"])
+        self.assertIn("1 of 5 areas rated", result["overall"]["reason"])
 
     def test_spring_security_misconfiguration_rates_identity(self):
         config = (

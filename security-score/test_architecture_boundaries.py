@@ -3,10 +3,11 @@
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).parent / "scripts"))
-from score_boundaries import inspect
+from score_boundaries import inspect, request_flows
 from score_sources import Budget
 from test_subscores import Invocation
 import score
@@ -53,7 +54,8 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
         _, result = self.invoke({"app.ts": PRELUDE + "function handler(req: Request) { " + body + " }"})
         architecture = self.area(result, "architecture")
         self.assertIn("query-binding", architecture["controls"])
-        self.assertIsNone(architecture["score"])
+        # One control yields an indicative value only, never a complete one.
+        self.assertEqual((architecture["score"], architecture["partial"]), (100, True))
 
     def test_pg_binding_with_import_and_request_aliases(self):
         source = "import { type Request as Incoming } from 'express'\nimport { Pool as Database } from 'pg'\nconst conn = new Database()\nfunction handler(input: Incoming) { conn.query('SELECT * FROM users WHERE id = $1', [input.params.id]) }"
@@ -145,10 +147,12 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
         }}]}}
         _, result = self.invoke({"pod.json": json.dumps(pod)})
         self.assertEqual(self.area(result, "architecture")["score"], 100)
-        self.assertEqual(result["overall"]["rating"], "Not assessed")
+        self.assertTrue(result["overall"]["partial"])  # other areas lack evidence
         guarded_source = PRELUDE + "function handler(req: Request) { db.query(buildQuery(req.body.id)) }"
         _, result = self.invoke({"pod.json": json.dumps(pod), "app.ts": guarded_source})
-        self.assertIsNone(self.area(result, "architecture")["score"])
+        architecture = self.area(result, "architecture")
+        self.assertEqual((architecture["score"], architecture["partial"]), (100, True))
+        self.assertIn("query-binding: request-to-database flow requires review", architecture["gaps"])
 
     def test_unbalanced_input_and_patch_fragments_do_not_establish_protection(self):
         text = PRELUDE + "function handler(req: Request) { db.query('SELECT 1', [req.body.id]) }"
@@ -174,6 +178,122 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
                 pod = {"apiVersion": "v1", "kind": "Pod", "spec": spec}
                 _, result = self.invoke({"pod.json": json.dumps(pod)})
                 self.assertEqual(self.area(result, "architecture")["score"], expected)
+
+
+
+JAVA = "src/main/java/app/C.java"
+GO = "internal/app/h.go"
+
+
+def spring(body, parameter="@RequestParam String id"):
+    return f'@RestController\nclass C {{\n  @GetMapping("/x")\n  List<Item> get({parameter}) {{\n{body}\n  }}\n}}\n'
+
+
+class JvmGoBoundaryTests(Invocation, unittest.TestCase):
+    """Same-method request flows into SQL text or commands in Java, Kotlin and Go."""
+
+    def flows(self, path, text):
+        rows, commands = request_flows({path: {"text": text}}, Budget())
+        return [row["status"] for row in rows], sorted(line for _, line in commands)
+
+    def test_request_text_in_sql_is_a_boundary_weakness(self):
+        for label, path, text in (
+            ("concatenation", JAVA, spring('    return jdbc.query("SELECT * FROM t WHERE id = \'" + id + "\'", mapper);')),
+            ("local SQL text", JAVA, spring('    String sql = "SELECT * FROM t WHERE id = " + id;\n    return jdbcTemplate.queryForList(sql);')),
+            ("String.format", JAVA, spring('    return em.createNativeQuery(String.format("SELECT * FROM t WHERE n = \'%s\'", id)).getResultList();')),
+            ("presence check only", JAVA, spring('    if (id == null || id.isEmpty()) return List.of();\n    return jdbc.query("SELECT * FROM t WHERE id = " + id, mapper);')),
+            ("servlet request", JAVA, 'class S extends HttpServlet {\n  void doGet(HttpServletRequest req, HttpServletResponse res) throws IOException {\n'
+                                      '    String name = req.getParameter("name");\n    stmt.executeQuery("SELECT * FROM u WHERE n = \'" + name + "\'");\n  }\n}\n'),
+            ("Kotlin template", "src/main/kotlin/app/C.kt", '@RestController\nclass C(val jdbc: JdbcTemplate) {\n  @GetMapping("/x")\n'
+                                '  fun get(@RequestParam name: String): List<Item> {\n    return jdbc.query("SELECT * FROM t WHERE n = \'$name\'", mapper)\n  }\n}\n'),
+            ("net/http alias", GO, 'package app\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tid := r.URL.Query().Get("id")\n\tdb.Query("SELECT * FROM t WHERE id = " + id)\n}\n'),
+            ("gin Sprintf", GO, 'package app\n\nfunc routes() {\n\tr.GET("/x", func(c *gin.Context) {\n\t\tdb.Exec(fmt.Sprintf("DELETE FROM t WHERE n = \'%s\'", c.Param("n")))\n\t})\n}\n'),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.flows(path, text), (["violated"], []))
+
+    def test_separately_bound_request_values_are_a_control(self):
+        for label, path, text in (
+            ("JdbcTemplate arguments", JAVA, spring('    return jdbcTemplate.query("SELECT * FROM t WHERE id = ?", mapper, id);')),
+            ("PreparedStatement", JAVA, spring('    PreparedStatement ps = conn.prepareStatement("SELECT * FROM t WHERE id = ?");\n    ps.setString(1, id);\n    return null;')),
+            ("Go placeholder", GO, 'package app\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tdb.QueryRow("SELECT * FROM t WHERE id = $1", r.URL.Query().Get("id"))\n}\n'),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.flows(path, text), (["satisfied"], []))
+
+    def test_validation_transformation_or_reassignment_needs_review(self):
+        for label, body, parameter in (
+            ("allow-list guard", '    if (!ALLOWED.contains(id)) throw new X();\n    return jdbc.query("SELECT * FROM t ORDER BY " + id, mapper);', None),
+            ("bean validation", '    return jdbc.query("SELECT * FROM t WHERE id = " + id, mapper);', '@RequestParam @Pattern(regexp = "[a-z]+") String id'),
+            ("helper call", '    return jdbc.query("SELECT * FROM t WHERE id = " + clean(id), mapper);', None),
+            ("reassigned", '    id = id.trim();\n    return jdbc.query("SELECT * FROM t WHERE id = " + id, mapper);', None),
+        ):
+            with self.subTest(label):
+                text = spring(body, parameter) if parameter else spring(body)
+                self.assertEqual(self.flows(JAVA, text), (["unclear"], []))
+
+    def test_non_text_parameters_and_other_methods_establish_no_flow(self):
+        for label, path, text in (
+            ("numeric parameter", JAVA, spring('    return jdbc.query("SELECT * FROM t WHERE id = " + id, mapper);', "@PathVariable Long id")),
+            ("no request source", JAVA, 'class D { List<X> f(String id) { return jdbc.query("SELECT * FROM t WHERE id = " + id, m); } }\n'),
+            ("converted in Go", GO, 'package app\n\nfunc h(w http.ResponseWriter, r *http.Request) {\n\tn, _ := strconv.Atoi(r.FormValue("n"))\n'
+                                    '\tdb.Query("SELECT * FROM t LIMIT " + strconv.Itoa(n))\n}\n'),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.flows(path, text), ([], []))
+
+    def test_request_text_in_commands_is_recognized(self):
+        for label, path, text, line in (
+            ("Runtime.exec", JAVA, spring('    Runtime.getRuntime().exec("ping -c 1 " + id);\n    return null;'), 5),
+            ("shell vector", JAVA, spring('    new ProcessBuilder("sh", "-c", "ping " + id).start();\n    return null;'), 5),
+            ("Go shell", GO, 'package app\n\nimport "os/exec"\n\nfunc h(c *gin.Context) {\n\texec.Command("sh", "-c", "ping " + c.Query("host")).Run()\n}\n', 6),
+        ):
+            with self.subTest(label):
+                self.assertEqual(self.flows(path, text), ([], [line]))
+
+    def test_boundary_weakness_owns_the_generic_sql_hint_and_commands_are_scored(self):
+        body = '    Runtime.getRuntime().exec("ping -c 1 " + id);\n    return jdbc.query("SELECT * FROM t WHERE id = " + id, mapper);'
+        _, result = self.invoke({JAVA: spring(body)})
+        architecture, data = self.area(result, "architecture"), self.area(result, "data")
+        self.assertEqual([row["rules"] for row in architecture["breakdown"]], [["DESIGN-DATA-BOUNDARY", "JVM-SQL"]])
+        self.assertEqual((architecture["score"], architecture["partial"]), (59, False))
+        self.assertEqual([(row["rules"], row.get("review")) for row in data["breakdown"]], [(["JVM-EXEC"], None)])
+        self.assertEqual((data["score"], data["partial"]), (59, False))
+        self.assertEqual(result["review_hints"], [])
+        self.assertEqual(score.render(result), "59/100 (Bad)")
+
+    def test_unresolved_flow_keeps_the_review_hint(self):
+        body = '    return jdbc.query("SELECT * FROM t WHERE id = " + clean(id), mapper);'
+        _, result = self.invoke({JAVA: spring(body)})
+        self.assertIn("query-binding: request-to-database flow requires review", self.area(result, "architecture")["gaps"])
+        self.assertEqual([row.get("review") for row in self.area(result, "data")["breakdown"]], [True])
+
+    def test_crafted_java_and_go_bodies_finish_quickly(self):
+        size = 256 * 1024
+
+        def fill(unit):
+            return (unit * (size // len(unit) + 1))[:size]
+
+        def nest(opening, closing):
+            count = size // (len(opening) + len(closing))
+            return opening * count + closing * count
+
+        head = "class C { List<X> f(@RequestParam String a) {\n"
+        cases = [
+            (JAVA, head + fill('if (a != b) {}\njdbc.query("x" + a, m);\n') + "}}\n"),
+            (JAVA, head + "".join(f'String s{i} = "x" + a;\njdbc.query(s{i}, m);\n' for i in range(size // 40)) + "}}\n"),
+            (JAVA, "class C {\n" + fill('X f(@RequestParam String a) { jdbc.query("x" + a, m); }\n') + "}\n"),
+            (JAVA, nest("X f(@RequestParam String a) { ", "} ")),
+            (JAVA, head + "jdbc.query(" + nest('("x" + ', ")") + ", m);\n}}\n"),
+            (JAVA, head + fill("ps.setString(1, a);\n") + 'conn.prepareStatement("x");\n}}\n'),
+            (GO, "package app\nfunc h(c *gin.Context) {\n" + fill('if a == "" {}\ndb.Query("x" + c.Query("a"))\n') + "}\n"),
+            (GO, "package app\n" + nest("func(c *gin.Context) { ", "} ")),
+        ]
+        for path, text in cases:
+            with self.subTest(prefix=text[:40]):
+                started = time.monotonic()
+                request_flows({path: {"text": text}}, Budget())
+                self.assertLess(time.monotonic() - started, 3)
 
 
 if __name__ == "__main__":

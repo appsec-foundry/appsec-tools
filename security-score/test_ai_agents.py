@@ -499,9 +499,11 @@ class AreaAssessmentTests(unittest.TestCase):
         ai = area(json.loads(output), "ai")
         self.assertEqual((ai["score"], ai["rating"]), (100, "Very good"))
         self.assertEqual(ai["controls"], ["agent-sandbox", "model-output-encoding"])
+        # One control gives only an indicative value, labelled partial.
         _, output = invoke({"chat.js": chat}, "--json")
         ai = area(json.loads(output), "ai")
-        self.assertEqual((ai["applicable"], ai["score"], ai["rating"]), (True, None, "Not assessed"))
+        self.assertEqual((ai["applicable"], ai["score"], ai["partial"]), (True, 100, True))
+        self.assertIn("Insufficient independent control evidence for a positive assessment", ai["gaps"])
 
     def test_details_show_the_ai_area_and_sdk_inventory(self):
         files = {

@@ -4,9 +4,9 @@ Reports a repository security score and plain-language rating in one line, such
 as `59/100 (Bad)`. `--details` shows a colored overview with bars, grouped findings,
 evidence coverage and the tool version. Its areas are Architecture & isolation,
 Identity & access, Data & processing, Dependencies & supply chain, Deployment
-& operations, and AI & agents. Insufficient evidence leaves an area Not assessed;
-the overall result is then partial, such as `88/100 (Good, partial)`, or Not
-assessed. AI & agents is Not applicable when no AI use is recognized.
+& operations, and AI & agents. An area without any evidence stays Not assessed;
+with incomplete evidence the result is an indicative number marked partial, such
+as `88/100 (Good, partial)`. AI & agents is Not applicable when no AI use is recognized.
 
 It reads Python, JavaScript/TypeScript, Java, Kotlin (including Spring Boot) and
 Go source plus selected configuration with fixed rules, without model calls
@@ -36,11 +36,14 @@ The repository example contains one explicitly disabled certificate check.
 Unavailable evidence remains separate from that established weakness.
 
 The default output contains only the score and rating; `--score` is an alias.
-The overall number takes the lowest assessed subscore, subject to the overall
-evidence gate. If some areas stay unrated, the number is marked `partial`
-(`88/100 (Good, partial)`), because those areas could still lower it. A partial
-number needs at least one point deduction; positive evidence alone gives Not
-assessed. Values below 60 are conclusive and carry no partial label. Incomplete processing retains a nonzero exit status; details and
+The overall number takes the lowest rated subscore. An area is rated as soon as it
+has any evidence: a finding, a review hint or a recognized control. Review hints,
+such as concatenated SQL whose input source is unknown, deduct half the points of
+a confirmed finding. Unless every applicable area has complete evidence, the number
+is indicative and marked `partial` (`88/100 (Good, partial)`): more evidence could
+change it. Values below 60 from confirmed findings alone are conclusive and carry
+no partial label. Only a repository with no evidence in any area gives Not
+assessed. Incomplete processing retains a nonzero exit status; details and
 structured output explain coverage. `security-score --version` explicitly shows the version and source commit.
 JSON/YAML contain no text banner; `--quiet` remains numeric. Use `--legacy-score`
 to retain the previous single-score JSON/YAML schema.
@@ -89,7 +92,11 @@ The compact output is `59/100 (Bad)`; details name certificate validation as the
 
 A Spring Boot fixture whose only finding is `management.endpoints.web.exposure.include=*`
 shows `88/100 (Good, partial)`; details list the SPRING-EXPOSURE deduction under
-Deployment and leave the other areas Not assessed.
+Deployment and leave the other areas Not assessed. A Java file whose only
+observation is SQL built by concatenation shows `80/100 (Good, partial)`: the
+JVM-SQL review hint deducts 20.5 points under Data. If the concatenated value is a
+Spring `@RequestParam` in the same method, the result is `59/100 (Bad)`: the flow
+is a confirmed Architecture finding.
 
 Java and Kotlin checks cover JDBC, JPA, JdbcTemplate, MyBatis and Spring Data
 queries, command execution, deserialization, TLS verification, random values,
@@ -97,8 +104,11 @@ hashes and JWT parsing. Spring Boot adds Spring Security defaults, CSRF, CORS an
 password encoders, Actuator and diagnostic exposure in `application*.properties`
 or `.yml`, and Thymeleaf unescaped output. Go checks cover `os/exec`, SQL calls,
 `InsecureSkipVerify`, random values, hashes, JWT parsing, `html/template`
-conversions, credentialed CORS and `net/http/pprof`. See the
-[technical reference](references/scoring.md#java-kotlin-spring-boot-and-go).
+conversions, credentialed CORS and `net/http/pprof`. Request values that reach
+SQL text or a command within one Spring, servlet, net/http, gin, echo or fiber
+handler are findings; elsewhere these stay review hints. Gradle dependency
+locking and `gradle/verification-metadata.xml` count as supply-chain controls.
+See the [technical reference](references/scoring.md#java-kotlin-spring-boot-and-go).
 
 `--details` shows grouped deductions and concrete control evidence, and shows
 recognized SSO server URLs (including realm paths) and artifact repositories such
