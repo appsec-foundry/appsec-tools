@@ -19,6 +19,14 @@ import score_profiles
 from score_sources import Budget
 from score_style import Style
 
+# A source file above the per-file read limit: excluded from the scan.
+OVERSIZED = "x = 1\n" * 100000
+
+
+def failed_scan():
+    """A scan that stops with a source error after the file checks: processing incomplete."""
+    return patch.object(score, "describe", side_effect=score.SourceError("Time budget exhausted."))
+
 
 class Invocation:
     def invoke(self, files, *flags):
@@ -113,10 +121,9 @@ app.websocket('/private-events', handler);
     def test_compact_failure_keeps_one_stdout_line_and_incomplete_exit_status(self):
         with tempfile.TemporaryDirectory(prefix="compact-failure-test-") as directory:
             Path(directory, "app.py").write_text("requests.get(url, verify=False)\n")
-            Path(directory, "bad.py").write_text("def broken(\n")
             for flags in ([], ["--score"], ["--details"]):
                 out, err = io.StringIO(), io.StringIO()
-                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                with failed_scan(), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                     status = score.main([directory, *flags])
                 self.assertEqual(status, 1)
                 if flags == ["--details"]:
@@ -363,14 +370,35 @@ app.websocket('/private-events', handler);
         self.assertNotIn("\x1b", score.render(result, details=True))
 
     def test_failure_keeps_findings_but_never_claims_completion(self):
-        status, result = self.invoke({"app.py": "requests.get(url, verify=False)\n", "bad.py": "def broken(\n"})
+        with failed_scan():
+            status, result = self.invoke({"app.py": "requests.get(url, verify=False)\n"})
         self.assertEqual(status, 1)
         self.assertEqual(result["verdict"], "incomplete")
         self.assertEqual(self.area(result, "deployment")["score"], 59)
         self.assertEqual(score.render(result), "59/100 (Bad)")
         details = score.render(result, details=True)
         self.assertEqual(details.count("Assessment incomplete"), 1)
-        self.assertIn("1 file could not be parsed (bad.py)", details)
+
+    def test_unread_files_are_reported_but_leave_the_assessment_best_effort(self):
+        # A file the scanner cannot parse (Python 2 here) or does not read (oversized),
+        # in application code or tests, stays visible but does not make the indicative
+        # assessment incomplete.
+        for path, source, notice in (
+            ("bad.py", "print 'python 2'\n", "1 file could not be parsed (bad.py)"),
+            ("test/files/decrypt.py", "print 'python 2'\n", "1 file could not be parsed (test/files/decrypt.py)"),
+            ("assets/three.js", OVERSIZED, "1 source item excluded (assets/three.js)"),
+        ):
+            with self.subTest(path=path):
+                status, result = self.invoke({"app.py": "requests.get(url, verify=False)\n", path: source})
+                self.assertEqual(status, 2)
+                self.assertNotEqual(result["verdict"], "incomplete")
+                self.assertEqual(self.area(result, "deployment")["score"], 59)
+                self.assertNotIn("Required source processing did not complete",
+                                 self.area(result, "deployment")["gaps"])
+                self.assertEqual(score.render(result), "59/100 (Bad)")
+                details = score.render(result, details=True)
+                self.assertNotIn("Assessment incomplete", details)
+                self.assertIn(notice, " ".join(details.split()))
 
     def test_details_omit_internal_states_without_changing_structured_evidence(self):
         _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n", "other.py": "eval(payload)\n"}, "--details")
@@ -391,10 +419,8 @@ app.websocket('/private-events', handler);
 
 class DetailPresentationTests(Invocation, unittest.TestCase):
     def test_incomplete_status_precedes_overview_and_keeps_all_coverage_details(self):
-        status, result = self.invoke({
-            "app.py": "requests.get(url, verify=False)\n",
-            "bad.py": "def broken(\n",
-        }, "--details")
+        with failed_scan():
+            status, result = self.invoke({"app.py": "requests.get(url, verify=False)\n"}, "--details")
         before = json.dumps(result, sort_keys=True)
         self.assertEqual(status, 1)
         for width in (60, 100, 120):
@@ -408,7 +434,7 @@ class DetailPresentationTests(Invocation, unittest.TestCase):
                     self.assertLess(plain.index("Assessment incomplete"), plain.index("Overview"))
                     self.assertIn("\x1b[33mAssessment incomplete", colored)
                     normalized = " ".join(plain.split())
-                    for detail in ("2 files checked", "1 finding", "1 file could not be parsed (bad.py)",
+                    for detail in ("1 file checked", "1 finding",
                                    "PY-TLS", "app.py:1", "(-41.0 points)",
                                    "runtime protection remains unverified",
                                    "deductions accumulate; minimum score 0"):

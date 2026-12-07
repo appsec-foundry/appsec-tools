@@ -8,6 +8,7 @@ import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 
 sys.path.insert(0, str(Path(__file__).parent / "scripts"))
 import score
@@ -453,7 +454,9 @@ class AreaAssessmentTests(unittest.TestCase):
         self.assertEqual(status, 2)
 
     def test_incomplete_processing_cannot_establish_absence(self):
-        status, output = invoke({"legacy.py": "print 'python 2'\n", "app.py": "print(1)\n"}, "--json")
+        failed = score.SourceError("Time budget exhausted.")
+        with unittest.mock.patch.object(score, "describe", side_effect=failed):
+            status, output = invoke({"app.py": "print(1)\n"}, "--json")
         result = json.loads(output)
         ai = area(result, "ai")
         self.assertEqual((status, ai["applicable"], ai["rating"]), (1, True, "Not assessed"))

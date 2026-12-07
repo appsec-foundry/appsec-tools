@@ -53,6 +53,11 @@ explicitly disabled certificate-validation check gives Deployment
 gives Deployment **88/100 · Good, partial**, while other areas can remain
 **Not assessed**. Incomplete processing is identified separately and
 keeps exit status 1. Known findings are never converted into a successful scan.
+The assessment is best effort: a single file that cannot be parsed or is not
+read (oversized, binary, link) is listed in the coverage section and leaves its
+checks unresolved, but does not make processing incomplete. Only a failed or
+time-limited scan and a cut-short file listing do; change comparisons and the
+legacy score still require every file.
 
 Application source in a language without rules, such as Ruby, PHP, C#, Scala,
 Groovy or JSP, leaves Architecture, Identity and Data with an unresolved

@@ -814,10 +814,20 @@ def run(options):
             for side, rows in (("baseline", old_checks), ("proposed", checks))
             for row in rows
         ]
+    unread = [row for row in exclusions if row["reason"] != "excluded or unsupported"]
     complete = (
         scan_error is None
         and not any(row.get("error") for row in checks)
-        and not any(row["reason"] != "excluded or unsupported" for row in exclusions)
+        and not unread
+    )
+    # The area assessment is best effort: a single file that cannot be read or
+    # parsed stays visible in exclusions or source_errors, but only a failed scan
+    # or a cut-short file listing makes it incomplete. Comparisons and the legacy
+    # score still need every file.
+    assessment_complete = (
+        scan_error is None and not any(row["file"] == "repository-tree" for row in unread)
+        if options.score
+        else complete
     )
     host_findings, host_checks = settings_checks(settings)
     findings.extend(row for row in host_findings if row["rule"] in active_ids)
@@ -858,7 +868,7 @@ def run(options):
         try:
             verify()
         except SourceError as error:
-            complete = False
+            complete = assessment_complete = False
             scan_error = str(error)
     if change:
         try:
@@ -900,7 +910,7 @@ def run(options):
                     }
                 )
         announce(options, "Calculating security score...")
-        result = calculate(findings, checks, complete=complete, require_source=True)
+        result = calculate(findings, checks, complete=assessment_complete, require_source=True)
         if custom_checks and result["verdict"] == "scored":
             result.update(score=None, grade=None, verdict="partial")
         result["analysis"] = "repository-score"

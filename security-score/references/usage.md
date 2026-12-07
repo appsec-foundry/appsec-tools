@@ -15,6 +15,8 @@ cloud/IaC and supply-chain profiles provide located context. See the
 [subscore reference](subscores.md) for criteria, arithmetic and profile limits.
 If processing is incomplete, the status appears once directly below the scope;
 the coverage section retains parsing errors, exclusions and review counts.
+Single files that cannot be parsed or read do not make the assessment
+incomplete; they appear only in the coverage section.
 Unrated areas show a dash and their status without a score bar. Rated bars use
 the rating color only for the filled portion, with a dim remainder. A short
 scoring note explains the lowest assessed area, cumulative deductions and the
