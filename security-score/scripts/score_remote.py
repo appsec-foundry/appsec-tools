@@ -973,6 +973,32 @@ def credential_get(url, budget, *, token=None, token_host=None, **kwargs):
     return data, status
 
 
+def remote_files(options, revision, budget, wanted=None):
+    """Read selected files of a pinned remote revision within `budget`."""
+    host, project = repository_url(options.repo)
+    token = options._remote_token
+    token_host = "api.github.com" if host == "github.com" else host
+    destination = (
+        {"gitlab_host": host} if host not in {"github.com", "gitlab.com"} else {}
+    )
+    read = SourceReader(budget, token, token_host, **destination)
+    try:
+        return select_files(
+            host,
+            project,
+            revision,
+            budget,
+            read,
+            # Public files come from the raw host: no API quota, no token in transit.
+            authenticated=bool(token) and not options._remote_public,
+            # GitLab has no quota-free raw host: batch file contents per request.
+            graphql=host != "github.com",
+            wanted=wanted,
+        )
+    finally:
+        read.close()
+
+
 def select_remote(options, budget):
     host, project = repository_url(options.repo)
     if any(
@@ -1006,29 +1032,10 @@ def select_remote(options, budget):
         raise SourceError(
             "Repository host returned an invalid commit ID; no score is available."
         )
-    token_host = "api.github.com" if host == "github.com" else host
-    destination = (
-        {"gitlab_host": host} if host not in {"github.com", "gitlab.com"} else {}
-    )
-
+    options._remote_public = public
     # Stop network selection before the overall deadline, leaving time to scan
     # the sources already available and publish their observed pattern index.
-    source_budget = budget.portion(0.7)
-    read = SourceReader(source_budget, token, token_host, **destination)
-    try:
-        files, exclusions = select_files(
-            host,
-            project,
-            revision,
-            source_budget,
-            read,
-            # Public files come from the raw host: no API quota, no token in transit.
-            authenticated=bool(token) and not public,
-            # GitLab has no quota-free raw host: batch file contents per request.
-            graphql=host != "github.com",
-        )
-    finally:
-        read.close()
+    files, exclusions = remote_files(options, revision, budget.portion(0.7))
     scope = {
         "kind": "repository",
         "selection": "git-url",

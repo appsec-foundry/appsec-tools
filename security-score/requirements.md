@@ -67,8 +67,11 @@ Tests pin the exact behavior.
   branches, pull or merge request markers, process files and CI, plus recognized
   route declaration counts without individual paths or author addresses; show
   totals, HTTP methods and API kinds separately, recognizing supported GraphQL
-  server registrations and inferring REST from API namespaces or JSON response
-  handlers, with the inference marked and remaining HTTP declarations unclassified.
+  server registrations and inferring REST from API namespaces, JSON response
+  handlers or response-body controllers, with the inference marked and remaining
+  HTTP declarations unclassified. Sources read only for route counts, such as Java
+  and Kotlin, are read after scoring and never reach a check or the score; sources
+  left unread are counted.
   Only such a run collects them: any other scan does no extra file, Git or host API
   work and does not load this code.
   The overview never changes score, grade, findings or exit status.

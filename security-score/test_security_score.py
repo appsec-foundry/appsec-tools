@@ -3922,6 +3922,138 @@ def dynamic(): pass
         self.assertNotIn("Routes", cli.render(detailed))
         self.assertNotIn("/private-route", json.dumps(detailed["overview"]))
 
+    SPRING_JAVA = '''package demo;
+import org.springframework.web.bind.annotation.*;
+import static org.springframework.web.bind.annotation.RequestMethod.PUT;
+
+@RestController
+@RequestMapping("/api/v1/items")
+public class ItemController {
+  // @GetMapping("/comment")
+  /* @PostMapping("/block") */
+  private static final String EXAMPLE = "@GetMapping(\\"/string\\")";
+  @GetMapping public String list() { return "[]"; }
+  @GetMapping("/{id}") public String get(@PathVariable String id) { return id; }
+  @PostMapping(value = "/", consumes = "application/json") public String create() { return ""; }
+  @RequestMapping(path = "/legacy", method = PUT) public String legacy() { return ""; }
+  @RequestMapping("/any") public String any() { return ""; }
+  @DeleteMapping({"/{id}", "/by-id/{id}"}) public void delete(@PathVariable String id) {}
+  @GetMapping(Paths.DYNAMIC) public void dynamic() {}
+  @GetMapping("${app.path}") public void placeholder() {}
+  @GetMapping("/a" + "/b") public void concatenated() {}
+  @RequestMapping(value = "/methods", method = allowed) public void methods() {}
+}
+
+@org.springframework.stereotype.Controller
+class Pages {
+  @GetMapping("/home") public String home() { return "index"; }
+  @ResponseBody
+  @GetMapping("/status") public ResponseEntity<Map<String, String>> status() { return null; }
+  @RequestMapping(value = "/multi", method = {RequestMethod.GET, RequestMethod.POST})
+  public String multi() { return ""; }
+}
+
+@FeignClient("remote")
+interface RemoteClient { @GetMapping("/api/remote") String remote(); }
+'''
+
+    def test_spring_java_mappings_combine_class_prefixes_and_methods(self):
+        routes = self.overview_of("src/main/java/demo/ItemController.java", self.SPRING_JAVA)["routes"]
+        self.assertEqual(routes, {
+            "total": 11,
+            "by_type": {"ALL": 1, "DELETE": 2, "GET": 5, "POST": 2, "PUT": 1, "unspecified": 1},
+            "by_kind": {"HTTP": 2, "REST": 9},
+        })
+        self.assertNotIn("/api", json.dumps(routes))
+
+    def test_spring_rest_inference_uses_paths_and_response_body_controllers(self):
+        source = '''import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.stereotype.Controller;
+@Controller
+class Pages {
+  @GetMapping("/home") String home() { return "index"; }
+  @GetMapping("/api/items") String items() { return "[]"; }
+  @GetMapping("/v2/orders") String orders() { return "[]"; }
+}
+@org.springframework.web.bind.annotation.RestController
+class Api {
+  @GetMapping("/items") String items() { return "[]"; }
+  @GetMapping("/index.html") String page() { return ""; }
+  @GetMapping("/graphql") String graphql() { return ""; }
+}
+'''
+        self.assertEqual(self.overview_of("Pages.java", source)["routes"], {
+            "total": 6, "by_type": {"GET": 6}, "by_kind": {"HTTP": 3, "REST": 3},
+        })
+
+    def test_spring_kotlin_mappings_support_aliases_varargs_and_skip_templates(self):
+        source = '''import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.RequestMapping as Mapping
+import org.springframework.web.bind.annotation.RequestMethod
+/* outer /* nested @GetMapping("/nested") */ still a comment */
+@Mapping("/orders")
+class OrderController(private val repo: Repo) {
+    @GetMapping("/a", "/b")
+    fun list(): List<String> = listOf("$prefix")
+    @Mapping(path = ["/c"], method = [RequestMethod.POST]) suspend fun create() = "${repo}"
+    @GetMapping(path = arrayOf("/d")) fun d() = ""
+    @GetMapping("/t/$id") fun template() = ""
+    @GetMapping("""/raw""") fun raw() = ""
+}
+'''
+        self.assertEqual(self.overview_of("OrderController.kt", source)["routes"], {
+            "total": 4, "by_type": {"GET": 3, "POST": 1}, "by_kind": {"HTTP": 4},
+        })
+
+    def test_spring_routes_require_spring_annotations_and_tolerate_malformed_source(self):
+        for path, text in (
+            ("A.java", '@GetMapping("/x") public String x() { return ""; }'),
+            ("A.java", 'import com.example.GetMapping;\nclass A { @GetMapping("/x") String x() {} }'),
+            ("A.java", 'import org.springframework.web.bind.annotation.*;\nclass A { @GetMapping("/x"'),
+            ("A.java", 'import org.springframework.web.bind.annotation.*;\nclass A { @GetMapping("/x") String field; }'),
+            ("A.kt", 'import org.springframework.web.bind.annotation.GetMapping as Get\n'
+                     'class A { @GetMapping("/x") fun x() = "" }'),
+            ("A.scala", 'import org.springframework.web.bind.annotation._\n@GetMapping("/x") def x() = ""'),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self.overview_of(path, text)["routes"], {
+                    "total": 0, "by_type": {}, "by_kind": {},
+                })
+
+    def test_spring_route_sources_are_read_only_for_details_without_score_effect(self):
+        self.write("app.js", "app.get('/js', handler);\n")
+        self.write("src/main/java/demo/ItemController.java", self.SPRING_JAVA)
+        self.write("src/test/java/demo/FakeController.java", self.SPRING_JAVA)
+        self.write("src/main/java/demo/Binary.java", "\0binary")
+        plain_status, plain, _ = self.invoke()
+        detail_status, detailed, _ = self.invoke("--details")
+        self.assertEqual(detail_status, plain_status)
+        for key in ("score", "grade", "findings", "checks", "areas"):
+            self.assertEqual(detailed[key], plain[key])
+        overview_routes = detailed["overview"]["routes"]
+        self.assertEqual(overview_routes["total"], 12)
+        self.assertEqual(overview_routes["unread_sources"], 1)
+        self.assertEqual(detailed["overview"]["files"]["read"], 1)
+        self.assertNotIn("/api/v1", json.dumps(detailed["overview"]))
+        rendered = " ".join(cli.render(detailed, details=True).split())
+        self.assertIn("Routes 12 recognized; 1 Java/Kotlin file unread", rendered)
+
+    def test_spring_route_sources_of_remote_scans_are_limited_to_route_candidates(self):
+        paths = ["src/Api.java", "src/test/ApiTest.java", "vendor/Lib.java", "app.ts", "README.md"]
+        options = mock.Mock(repo="https://github.com/example/project")
+        scope = {"selection": "git-url", "revision": "a" * 40}
+        with mock.patch.object(overview, "remote_files", return_value=(
+            {"src/Api.java": {"text": self.SPRING_JAVA}}, []
+        )) as remote_files:
+            files, unread = overview.read_route_sources(options, scope, paths, sources.Budget())
+        wanted = remote_files.call_args.kwargs["wanted"]
+        self.assertEqual([path for path in paths if wanted(path)], ["src/Api.java"])
+        self.assertEqual((list(files), unread), (["src/Api.java"], 0))
+        with mock.patch.object(overview, "remote_files", side_effect=sources.SourceError("listing failed")):
+            self.assertEqual(
+                overview.read_route_sources(options, scope, paths, sources.Budget()), ({}, 1)
+            )
+
     def test_req16_recognized_technology_risks(self):
         for path, text, expected in (
             ("Dockerfile", "FROM python:2.7-slim\n", "Python 2.7"),
