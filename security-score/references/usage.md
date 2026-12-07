@@ -107,10 +107,24 @@ tests, examples, dependencies and patch fragments. JavaScript/TypeScript recogni
 literal paths in `app`, `router` or `server` calls such as `app.get('/items', handler)`;
 Python recognizes path decorators such as `@app.get('/items')`,
 `@app.route('/items', methods=['GET', 'POST'])` and `@app.websocket('/events')`.
+Java and Kotlin recognize Spring MVC annotations imported from
+`org.springframework.web.bind.annotation`: `@RequestMapping`, `@GetMapping`,
+`@PostMapping`, `@PutMapping`, `@DeleteMapping` and `@PatchMapping`, with literal
+paths in `value`, `path` or as arrays. A class-level `@RequestMapping` is a prefix
+for the methods of that class, and each combination of class and method path
+counts as one declaration.
 The total counts declarations; a declaration with several methods contributes to
 each method count. Python `route`/`api_route` without `methods` counts as GET;
-dynamic or unsupported method lists count as `unspecified`. JavaScript `.all()`
-counts as ALL.
+Spring `@RequestMapping` without `method` and JavaScript `.all()` count as ALL;
+dynamic or unsupported method lists count as `unspecified`.
+
+The scan does not read Java or Kotlin. A `--details` run reads those files
+separately after scoring, only to count routes; they do not change the file
+statistics, other overview rows, findings or the score. Files it cannot read
+(too large, not UTF-8, over the byte limit, failed downloads or time budget) are
+shown as `Routes 12 recognized; 3 Java/Kotlin files unread` and as
+`overview.routes.unread_sources`. For a repository URL this lists the tree again
+and downloads those files, so it costs additional host requests.
 
 The display separates `Routes` (total), `HTTP methods` and `API types`:
 
@@ -122,9 +136,10 @@ API types       GraphQL 1, HTTP (unclassified) 2, REST (inferred) 8, WebSocket 1
 
 API types partition the declarations: WebSocket, recognized GraphQL, inferred
 REST, and other HTTP declarations. `REST (inferred)` uses literal `/api` or `/rest`
-namespaces, versioned paths such as `/v1/items` or `/b2b/v2/orders`, or a final
+namespaces, versioned paths such as `/v1/items` or `/b2b/v2/orders`, a final
 inline JavaScript/TypeScript callback calling `res.json()` or `response.json()`
-(optionally after `.status(...)`). Other response variable names and imported or
+(optionally after `.status(...)`), or a Spring `@RestController` class or
+`@ResponseBody` class or method. Other response variable names and imported or
 named JSON handlers are not resolved. Python currently uses the path evidence only.
 Recognized GraphQL and WebSocket registrations take precedence over REST inference.
 Explicit page/file response calls in the inspected JavaScript handler, common page
@@ -150,14 +165,22 @@ WebSocket declarations appear only under API types in text.
 Implicit HEAD/OPTIONS handlers, dynamic paths, chained registrations,
 other receiver names in JavaScript, and other frameworks or languages are not
 resolved, so these counts are not a complete inventory of deployed endpoints.
+For Spring, constants, concatenations, `${...}` property placeholders and Kotlin
+string templates in paths are not resolved, and such declarations are not
+counted. Methods of `@FeignClient` interfaces are outbound clients and are not
+counted. Mappings inherited from interfaces or superclasses count once, where they
+are declared. Composed or custom mapping annotations, `@HttpExchange`, WebFlux
+`RouterFunction`s, servlet context paths, Spring for GraphQL (`@QueryMapping`) and
+messaging (`@MessageMapping`) are not resolved.
 Re-exports, imported handler instances, router mounts, binding shadowing and
 GraphQL schemas or operations are not resolved; the count describes registration
 patterns, without proving what is mounted or reachable at runtime.
 No route paths or handlers are emitted. `--details --json` and `--details --yaml`
 include the same counts under `overview.routes`: `total`, the existing `by_type`
 method counts (including WebSocket), and `by_kind` with nonzero `GraphQL`, `HTTP`,
-`REST` and `WebSocket` counts. API kind counts sum to the total; method counts may overlap
-for Python declarations with multiple methods. Without `--details`, route
+`REST` and `WebSocket` counts, plus `unread_sources` when Java/Kotlin route sources
+stayed unread. API kind counts sum to the total; method counts may overlap
+for Python and Spring declarations with multiple methods. Without `--details`, route
 collection does not run.
 
 Commits follow the first-parent line. A commit without a marker may still have been

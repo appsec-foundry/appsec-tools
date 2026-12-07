@@ -173,8 +173,11 @@ def graphql_blobs(host, project, revision, entries, read):
 
 
 def select_files(
-    host, project, revision, budget, read, *, authenticated=False, graphql=False
+    host, project, revision, budget, read, *, authenticated=False, graphql=False,
+    wanted=None,
 ):
+    """Download listed files that `wanted` accepts (default: scored sources)."""
+    wanted = wanted or (lambda path: not excluded(path) and supported(path))
     selected, exclusions, paths = [], [], set()
     # Pagination must leave time to download sources from the retained pages.
     entries = tree_entries(
@@ -206,7 +209,7 @@ def select_files(
         if mode in {"120000", "160000"}:
             exclusions.append({"file": path, "reason": "link or submodule"})
             continue
-        if excluded(path) or not supported(path):
+        if not wanted(path):
             exclusions.append({"file": path, "reason": "excluded or unsupported"})
             continue
         oid = entry.get("sha") if host == "github.com" else entry.get("id")

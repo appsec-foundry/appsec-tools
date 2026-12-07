@@ -689,6 +689,7 @@ def repository_context(options, scope, files, exclusions, budget):
     from score_overview import (
         history_summary,
         local_history,
+        read_route_sources,
         remote_history,
         repository_overview,
     )
@@ -699,7 +700,13 @@ def repository_context(options, scope, files, exclusions, budget):
         for path in repository_paths(files, exclusions)
         if path != "repository-tree"
     ]
-    overview = repository_overview(files, paths, listed, budget)
+    # Java/Kotlin are not scored; read them now only to count route declarations.
+    route_files, unread_routes = read_route_sources(
+        options, scope, paths, budget.portion(0.5)
+    )
+    overview = repository_overview(
+        files, paths, listed, budget, route_files, unread_routes
+    )
     remote = scope["selection"] == "git-url"
     try:
         rows, head, branches = (

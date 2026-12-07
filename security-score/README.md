@@ -58,11 +58,14 @@ HTTP methods    ALL 1, GET 7, POST 3
 API types       GraphQL 1, HTTP (unclassified) 2, REST (inferred) 8, WebSocket 1
 ```
 
-GraphQL needs a supported server-handler registration. REST is inferred from API
-namespaces such as `/api/` or `/rest/`, versioned API paths, or inline JSON response
-handlers; this does not verify REST architectural constraints. Counts refer to
+Routes come from JavaScript/TypeScript, Python and Spring MVC (Java/Kotlin)
+declarations. GraphQL needs a supported server-handler registration. REST is inferred
+from API namespaces such as `/api/` or `/rest/`, versioned API paths, inline JSON
+response handlers or Spring `@RestController`/`@ResponseBody`; this does not verify
+REST architectural constraints. Counts refer to
 declarations, not verified live endpoints.
-Route collection runs only with `--details` and adds no score credit; supported
+Route collection runs only with `--details` and adds no score credit. Java and Kotlin
+are not scored; `--details` reads them afterwards only for route counts. Supported
 patterns and counting limits are described in the [usage reference](references/usage.md#overview).
 JSON/YAML retain every occurrence, deduction and gap. The screenshot below shows
 the earlier legacy layout; the default details use the six areas with the same styling.

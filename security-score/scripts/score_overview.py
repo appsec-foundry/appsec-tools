@@ -18,9 +18,11 @@ from score_ai import package_name as ai_package
 from score_architecture import COMMENT_LINE, JS_NAME, bracket_pairs, js_arguments, js_imports
 from score_core import GRADLE_BUILD_FILES, JS_EXTENSIONS, javascript_code
 from score_infrastructure import OWN_CODE, ci_file, document, line_of, logical_lines
-from score_remote import json_get, repository_url, select_token
+from score_remote import json_get, remote_files, repository_url, select_token
 from score_reporting import container_build_file, origin, source_priority
-from score_sources import SourceError, git
+from score_sources import (
+    MAX_BYTES, BudgetExceeded, SourceError, decode, excluded, git, regular_read, special,
+)
 
 COMMIT_SAMPLE = 100
 BRANCH_PAGE = 100
@@ -97,8 +99,9 @@ def graphql_argument(code, span, pairs, factories, handlers, registration):
             and closing is not None and not code[closing + 1:end].strip())
 
 
-def rest_route(path, handler_code=""):
-    """Infer an HTTP API style from namespaces or an inline JSON handler.
+def rest_route(path, handler_code="", response_body=False):
+    """Infer an HTTP API style from namespaces, an inline JSON handler or a
+    response-body controller (Spring @RestController/@ResponseBody).
 
     This is overview evidence, not verification of REST architectural constraints.
     Other known protocol paths and page/file responses take precedence.
@@ -106,7 +109,7 @@ def rest_route(path, handler_code=""):
     if ("\\" in path or OTHER_API_PATH.search(path) or PAGE_OR_FILE_PATH.search(path)
             or JS_PAGE_RESPONSE.search(handler_code)):
         return False
-    return bool(REST_PATH.match(path) or (
+    return bool(REST_PATH.match(path) or response_body or (
         ("=>" in handler_code or re.match(r"\s*(?:async\s+)?function\b", handler_code))
         and JS_JSON_RESPONSE.search(handler_code)
     ))
@@ -197,7 +200,394 @@ def route_counts(path, text, budget):
                     kind = "REST" if rest_route(path_node.value) else "HTTP"
                 kinds[kind] += 1
                 total += 1
+    elif suffix in SPRING_SUFFIXES:
+        return spring_routes(text, suffix == ".kt", budget)
     return total, counts, kinds
+
+
+SPRING_SUFFIXES = {".java", ".kt"}
+SPRING_PACKAGE = "org.springframework.web.bind.annotation"
+# None: the HTTP methods come from the `method` attribute.
+SPRING_MAPPINGS = {
+    "RequestMapping": None,
+    "GetMapping": "GET",
+    "PostMapping": "POST",
+    "PutMapping": "PUT",
+    "DeleteMapping": "DELETE",
+    "PatchMapping": "PATCH",
+}
+SPRING_BODY = {"RestController", "ResponseBody"}
+SPRING_REQUEST_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"}
+JVM_NAME = r"[A-Za-z_$][\w$]*"
+JVM_DOTTED = rf"{JVM_NAME}(?:\s*\.\s*{JVM_NAME})*"
+JVM_IMPORT = re.compile(
+    rf"(?<![\w$.])import\s+(?:static\s+)?({JVM_DOTTED})(\s*\.\s*\*)?(?:\s+as\s+({JVM_NAME}))?"
+)
+JVM_ANNOTATION = re.compile(rf"(?<![\w$.@])@\s*({JVM_DOTTED})")
+JVM_TYPE = re.compile(rf"(?<![\w$.@])(?:class|interface|enum|record|object)\s+{JVM_NAME}")
+JVM_STEP = re.compile(
+    rf"\s+|@\s*{JVM_DOTTED}|(?<![\w$])(class|interface|enum|record|object)\s+(?={JVM_NAME})"
+    rf"|(?<![\w$])(fun)(?![\w$])|{JVM_NAME}|[<>?,.\[\]&*:]"
+)
+JVM_TOKEN = re.compile(rf"\s+|({JVM_DOTTED})|(\")|([{{}}\[\](),=])")
+JVM_SCAN = 4096
+
+
+def jvm_code(text, kotlin=False):
+    """Mask Java/Kotlin comments and literal contents, preserving offsets.
+
+    Returns the masked code and, by opening quote offset, (end, value) for
+    string literals. Text blocks, raw strings and Kotlin templates have no value.
+    This is a lexer for annotation shapes, not a Java or Kotlin parser.
+    """
+    out, literals, index, size = list(text), {}, 0, len(text)
+
+    def blank(start, end):
+        for position in range(start, end):
+            if out[position] != "\n":
+                out[position] = " "
+
+    while index < size:
+        char = text[index]
+        if text.startswith("//", index):
+            end = text.find("\n", index)
+            end = size if end < 0 else end
+            blank(index, end)
+            index = end
+        elif text.startswith("/*", index):
+            depth, end = 1, index + 2
+            while end < size and depth:
+                if text.startswith("*/", end):
+                    depth, end = depth - 1, end + 2
+                elif kotlin and text.startswith("/*", end):
+                    depth, end = depth + 1, end + 2
+                else:
+                    end += 1
+            blank(index, end)
+            index = end
+        elif text.startswith('"""', index):
+            end = index + 3
+            while end < size and not text.startswith('"""', end):
+                end += 1 if kotlin or text[end] != "\\" else 2
+            end = min(size, end + 3)
+            while kotlin and end < size and text[end] == '"':
+                end += 1  # A Kotlin raw string may end in further quotes.
+            blank(index + 1, end - 1)
+            literals[index] = (end, None)
+            index = end
+        elif char in "\"'":
+            end, dynamic = index + 1, False
+            while end < size and text[end] not in (char, "\n"):
+                if text[end] == "\\":
+                    end += 2
+                    continue
+                if kotlin and char == '"' and text[end] == "$" and end + 1 < size:
+                    if text[end + 1] == "{":
+                        dynamic, depth = True, 0
+                        while end < size and text[end] != "\n":
+                            depth += {"{": 1, "}": -1}.get(text[end], 0)
+                            if text[end] == "}" and depth == 0:
+                                break
+                            end += 1
+                    elif text[end + 1].isalpha() or text[end + 1] == "_":
+                        dynamic = True
+                end += 1
+            closed = end < size and text[end] == char
+            blank(index + 1, end)
+            if char == '"' and closed:
+                literals[index] = (end + 1, None if dynamic else text[index + 1:end])
+            index = end + 1 if closed else end
+        else:
+            index += 1
+    return "".join(out), literals
+
+
+def jvm_tokens(code, literals, start, end):
+    """Tokens of an annotation argument list; None for unsupported syntax."""
+    tokens, index = [], start
+    while index < end:
+        match = JVM_TOKEN.match(code, index, end)
+        if match is None:
+            return None
+        if match[1]:
+            tokens.append(("name", re.sub(r"\s", "", match[1])))
+        elif match[2]:
+            literal = literals.get(index)
+            if literal is None:
+                return None
+            tokens.append(("string", literal[1]))
+            index = literal[0]
+            continue
+        elif match[3]:
+            tokens.append((match[3], match[3]))
+        index = match.end()
+    return tokens
+
+
+def jvm_split(tokens):
+    """Top-level comma-separated elements."""
+    parts, current, depth = [], [], 0
+    for token in tokens:
+        if token[0] in "{[(":
+            depth += 1
+        elif token[0] in "}])":
+            depth -= 1
+        if token[0] == "," and depth == 0:
+            parts.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current or parts:
+        parts.append(current)
+    return parts
+
+
+def jvm_values(tokens):
+    """Elements of a literal value or array ({...}, [...], arrayOf(...))."""
+    if len(tokens) == 1:
+        return [tokens[0]]
+    if (len(tokens) >= 2 and (tokens[0][0], tokens[-1][0]) in {("{", "}"), ("[", "]")}):
+        inner = tokens[1:-1]
+    elif (len(tokens) >= 3 and tokens[0] == ("name", "arrayOf")
+          and tokens[1][0] == "(" and tokens[-1][0] == ")"):
+        inner = tokens[2:-1]
+    else:
+        return None
+    elements = jvm_split(inner)
+    if any(len(element) != 1 for element in elements):
+        return None
+    return [element[0] for element in elements]
+
+
+def spring_paths(elements):
+    """Literal paths; None when any path is dynamic or a property placeholder."""
+    if elements is None:
+        return None
+    paths = []
+    for kind, value in elements:
+        if kind != "string" or value is None or "${" in value:
+            return None
+        paths.append(value)
+    return paths
+
+
+def spring_methods(elements):
+    if elements is None:
+        return None
+    methods = set()
+    for kind, value in elements:
+        name = value.rsplit(".", 1)[-1] if kind == "name" else None
+        if name not in SPRING_REQUEST_METHODS or value not in {
+            name, f"RequestMethod.{name}", f"{SPRING_PACKAGE}.RequestMethod.{name}"
+        }:
+            return None
+        methods.add(name)
+    return methods
+
+
+def spring_mapping(code, literals, start, end):
+    """(paths, methods) of one mapping annotation; None marks an unresolved part.
+
+    Missing paths mean the empty path; missing methods mean no restriction.
+    """
+    if start is None:
+        return [""], set()
+    tokens = jvm_tokens(code, literals, start, end)
+    if tokens is None:
+        return None, None
+    paths, methods, positional = [""], set(), []
+    for element in jvm_split(tokens):
+        if len(element) >= 2 and element[0][0] == "name" and element[1][0] == "=":
+            name, value = element[0][1], element[2:]
+            if name in {"value", "path"}:
+                paths = spring_paths(jvm_values(value))
+            elif name == "method":
+                methods = spring_methods(jvm_values(value))
+        else:
+            positional.append(element)
+    if positional:
+        # Kotlin passes `value` as vararg: @GetMapping("/a", "/b").
+        paths = spring_paths(
+            jvm_values(positional[0]) if len(positional) == 1
+            else [element[0] if len(element) == 1 else ("other", None) for element in positional]
+        )
+    return paths, methods
+
+
+def jvm_target(code, position, pairs):
+    """What an annotation applies to: ("type", keyword offset), ("member", declaration
+    offset) or None. Annotations on the same declaration share the offset."""
+    end, declaration = min(len(code), position + JVM_SCAN), None
+    while position < end:
+        match = JVM_STEP.match(code, position, end)
+        if match is None:
+            return ("member", declaration) if code[position] == "(" and declaration else None
+        if match[0].startswith("@"):
+            position = match.end()
+            following = re.compile(r"\s*\(").match(code, position)
+            if following and following.end() - 1 in pairs:
+                position = pairs[following.end() - 1] + 1
+            continue
+        if not match[0].isspace() and declaration is None:
+            declaration = match.start()
+        if match[1]:
+            return "type", match.start()
+        if match[2]:
+            return "member", declaration
+        position = match.end()
+    return None
+
+
+def jvm_types(code, pairs):
+    """Type declarations: keyword offset -> body span (opening, closing brace)."""
+    types = {}
+    for match in JVM_TYPE.finditer(code):
+        position, end = match.end(), min(len(code), match.end() + JVM_SCAN)
+        while position < end:
+            char = code[position]
+            if char == "(" and position in pairs:
+                position = pairs[position] + 1
+                continue
+            if char == "{" and position in pairs:
+                types[match.start()] = (position, pairs[position])
+                break
+            if char in ";=)}":
+                break
+            position += 1
+    return types
+
+
+def spring_routes(text, kotlin, budget):
+    """Count Spring MVC mapping annotations; class-level mappings act as prefixes."""
+    counts, kinds = Counter(), Counter()
+    code, literals = jvm_code(text, kotlin)
+    names, wildcard = {}, False
+    for match in JVM_IMPORT.finditer(code):
+        imported = re.sub(r"\s", "", match[1])
+        if match[2]:
+            wildcard = wildcard or imported == SPRING_PACKAGE
+        elif imported.rsplit(".", 1)[0] == SPRING_PACKAGE:
+            names[match[3] or imported.rsplit(".", 1)[1]] = imported.rsplit(".", 1)[1]
+    if not names and not wildcard and SPRING_PACKAGE not in re.sub(r"\s", "", code):
+        return 0, counts, kinds
+    pairs = bracket_pairs(code)
+    types = jvm_types(code, pairs)
+    type_info = {start: {"paths": [""], "methods": set(), "body": False, "client": False}
+                 for start in types}
+    members = []
+    for match in JVM_ANNOTATION.finditer(code):
+        budget.check()
+        written = re.sub(r"\s", "", match[1])
+        if written.startswith(SPRING_PACKAGE + "."):
+            simple = written[len(SPRING_PACKAGE) + 1:]
+        elif "." not in written:
+            simple = names.get(written, written if wildcard else None)
+        else:
+            simple = None
+        feign = written.rsplit(".", 1)[-1] == "FeignClient"
+        if not feign and simple not in SPRING_MAPPINGS and simple not in SPRING_BODY:
+            continue
+        arguments = re.compile(r"\s*\(").match(code, match.end())
+        start = end = None
+        after = match.end()
+        if arguments and arguments.end() - 1 in pairs:
+            start, end = arguments.end(), pairs[arguments.end() - 1]
+            after = end + 1
+        target = jvm_target(code, after, pairs)
+        if target is None:
+            continue
+        if target[0] == "type":
+            info = type_info.get(target[1])
+            if info is None:
+                continue
+            if feign:
+                info["client"] = True  # Outbound client declarations, not routes.
+            elif simple in SPRING_BODY:
+                info["body"] = True
+            elif simple == "RequestMapping":
+                info["paths"], info["methods"] = spring_mapping(code, literals, start, end)
+        elif simple in SPRING_MAPPINGS or simple in SPRING_BODY:
+            members.append((match.start(), target[1], simple, start, end))
+    bodies = {declaration for _, declaration, simple, _, _ in members if simple in SPRING_BODY}
+    for position, declaration, simple, start, end in members:
+        if simple in SPRING_BODY:
+            continue
+        owner = max(
+            (key for key, (opening, closing) in types.items() if opening < position < closing),
+            key=lambda key: types[key][0], default=None,
+        )
+        info = type_info[owner] if owner is not None else {
+            "paths": [""], "methods": set(), "body": False, "client": False
+        }
+        if info["client"]:
+            continue
+        paths, methods = spring_mapping(code, literals, start, end)
+        if paths is None or info["paths"] is None:
+            continue
+        if SPRING_MAPPINGS[simple]:
+            methods = {SPRING_MAPPINGS[simple]}
+        if methods is None or info["methods"] is None:
+            methods = {"unspecified"}
+        else:
+            methods = (methods | info["methods"]) or {"ALL"}
+        body = info["body"] or declaration in bodies
+        for prefix in info["paths"]:
+            for path in paths:
+                route = spring_path(prefix, path)
+                counts.update(methods)
+                kinds["REST" if rest_route(route, response_body=body) else "HTTP"] += 1
+    return sum(kinds.values()), counts, kinds
+
+
+def route_source(path):
+    """Java/Kotlin sources the scan does not read; only --details reads them for routes."""
+    return (Path(path).suffix.lower() in SPRING_SUFFIXES and not excluded(path)
+            and origin(path) in OWN_CODE)
+
+
+def read_route_sources(options, scope, paths, budget):
+    """Read route-only sources after scoring; they never reach a check or the score.
+
+    Returns the files read and the number of candidates left unread (oversized,
+    undecodable, over the byte limit, failed downloads or an exhausted budget).
+    """
+    candidates = [path for path in paths if route_source(path)]
+    files = {}
+    if not candidates:
+        return files, 0
+    try:
+        if scope["selection"] == "git-url":
+            wanted = set(candidates)
+            files = remote_files(
+                options, scope["revision"], budget, wanted=wanted.__contains__
+            )[0]
+        else:
+            root, total = Path(options.repo).expanduser().resolve(), 0
+            for path in sorted(candidates, key=source_priority):
+                budget.check()
+                try:
+                    data = None if special(root, path) else regular_read(root, path, budget)[0]
+                except BudgetExceeded:
+                    raise
+                except SourceError:
+                    continue  # A link or unreadable file stays unread.
+                text = decode(data) if data is not None else None
+                if text is None or total + len(data) > MAX_BYTES:
+                    continue
+                total += len(data)
+                files[path] = {"text": text}
+    except SourceError:
+        pass  # Keep what was read; the remainder is reported as unread.
+    return files, len(candidates) - len(files)
+
+
+def spring_path(prefix, path):
+    """Combine class and method paths the way Spring joins them."""
+    if prefix and path:
+        joined = prefix.rstrip("/") + "/" + path.lstrip("/")
+    else:
+        joined = prefix or path
+    return joined if joined.startswith("/") else "/" + joined
 
 
 LANGUAGES = {
@@ -597,8 +987,12 @@ def path_names(table, paths):
     )
 
 
-def repository_overview(files, paths, listed, budget):
-    """Technologies, files and development signals from sources already read."""
+def repository_overview(files, paths, listed, budget, route_files=None, unread_routes=0):
+    """Technologies, files and development signals from sources already read.
+
+    `route_files` holds sources read only for route counts; they are not part of
+    the file statistics or any other overview signal.
+    """
     own_paths = [path for path in paths if origin(path) in OWN_CODE]
     frameworks, test_tools, runtimes, risks = set(), set(), {}, {}
     ai_sdks = set()
@@ -667,6 +1061,11 @@ def repository_overview(files, paths, listed, budget):
         for name, reason, pattern in LEGACY_CONTENT:
             if pattern.search(path) and origin(path) not in {"tests", "examples"}:
                 risk("content", name, reason, path)
+    for path, source in sorted((route_files or {}).items()):
+        count, types, kinds = route_counts(path, source["text"], budget)
+        routes += count
+        route_types.update(types)
+        route_kinds.update(kinds)
     languages = Counter(
         LANGUAGES[Path(path).suffix.lower()]
         for path in paths
@@ -696,6 +1095,7 @@ def repository_overview(files, paths, listed, budget):
             "total": routes,
             "by_type": dict(sorted(route_types.items())),
             "by_kind": dict(sorted(route_kinds.items())),
+            **({"unread_sources": unread_routes} if unread_routes else {}),
         },
         "ai_sdks": sorted(ai_sdks),
         "test_tools": sorted(test_tools),
