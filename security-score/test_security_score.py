@@ -325,6 +325,16 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(reasons["scripts/test-environments/oidc/app.py"], "test or example")
         self.assertEqual(reasons["pkg/testhelpers/server.py"], "test or example")
 
+    def test_credentials_introduced_as_documentation_samples_are_not_findings(self):
+        key = "-----BEGIN PRIVATE KEY-----\\n" + "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"
+        self.write("help.go", 'package a\n\nconst usage = `Example: KEY="%s"`\n' % key)
+        self.write("key.go", 'package a\n\nconst sampleKey = "%s"\n' % key)
+        _, result, _ = self.invoke()
+        self.assertEqual(
+            [row["file"] for row in result["findings"] if row["rule"] == "SECRET-TOKEN"],
+            ["key.go"],
+        )
+
     def test_secret_scanner_allowlists_are_not_credential_findings(self):
         token = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
         self.write(".secretlintrc.json", '{"allows": ["%s"]}\n' % token)

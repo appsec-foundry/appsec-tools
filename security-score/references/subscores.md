@@ -80,6 +80,18 @@ files by language. Shell and PowerShell scripts do not count as application sour
   access: browsers block the wildcard case. It remains a configuration review hint.
 - Secret-looking filenames, binary filenames, public-resource declarations and
   absent vendor-specific scanning/update settings alone remain contextual hints.
+- Decoding a JWT without a key and with signature verification explicitly
+  disabled (`jwt.decode(token, options={"verify_signature": False})`, Go
+  `ParseUnverified`) is a review hint: it often reads an issuer or tenant before the
+  real verification. With a key, or with an allowed `none` algorithm, it stays a
+  confirmed finding.
+- A fast digest of a password in a Python function that also calls a password KDF
+  (PBKDF2, bcrypt, scrypt, Argon2), such as a pre-hash for migrated passwords, adds
+  no deduction.
+- Disabled certificate verification inside an `if` whose condition names an
+  explicit insecure option, such as `ignoreTLSErrors` or `insecure`, is a review
+  hint; whether users can enable it needs review. Unconditional or otherwise
+  guarded disabling stays a confirmed finding.
 
 Raw scanner findings stay in structured output, including the original rule
 severity; `review_hints` explains which candidates did not enter the new arithmetic.

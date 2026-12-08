@@ -227,6 +227,51 @@ app.websocket('/private-events', handler);
         self.assertEqual(assessment.deductions([row("medium", 1)])[0], 92)
         self.assertEqual(assessment.deductions([row("medium", 1), row("medium", 2)])[0], 88)
 
+    def test_unverified_claim_peek_is_a_review_hint_but_disabled_verification_is_not(self):
+        peek = "import jwt\npayload = jwt.decode(token, options={'verify_signature': False})\n"
+        _, result = self.invoke({"app.py": peek})
+        self.assertEqual([(h["rule"], h["disposition"]) for h in result["review_hints"]], [("PY-JWT", "review")])
+        self.assertEqual(self.area(result, "identity")["score"], 88)
+        for text in (
+            "import jwt\npayload = jwt.decode(token, key, options={'verify_signature': False})\n",
+            "import jwt\npayload = jwt.decode(token, algorithms=['none'])\n",
+        ):
+            with self.subTest(text=text):
+                _, result = self.invoke({"app.py": text})
+                self.assertEqual(self.area(result, "identity")["score"], 69)
+        go = 'package a\n\nfunc f(raw string) {\n\tparser.ParseUnverified(raw, &claims)\n}\n'
+        _, result = self.invoke({"a.go": go})
+        self.assertEqual([(h["rule"], h["disposition"]) for h in result["review_hints"]], [("GO-JWT", "review")])
+
+    def test_fast_digest_before_a_password_kdf_is_a_pre_hash(self):
+        text = (
+            "import hashlib\n\nclass H(PBKDF2PasswordHasher):\n"
+            "    def encode(self, password, salt):\n"
+            "        digest = hashlib.sha512(password.encode()).digest()\n"
+            "        return self.pbkdf2_round(digest, salt)\n"
+        )
+        _, result = self.invoke({"app.py": text})
+        self.assertIn(("PASSWORD-HASH", "neutral"), [(h["rule"], h["disposition"]) for h in result["review_hints"]])
+        self.assertEqual(self.area(result, "identity")["breakdown"], [])
+        plain = "import hashlib\n\ndef store(password):\n    return hashlib.sha512(password.encode()).hexdigest()\n"
+        _, result = self.invoke({"app.py": plain})
+        self.assertEqual(self.area(result, "identity")["score"], 69)
+
+    def test_tls_disabled_behind_an_explicit_opt_in_is_a_review_hint(self):
+        go = (
+            "package a\n\nfunc build(r *R) {\n\tif r.ignoreTLSErrors {\n"
+            "\t\ttransport.TLSClientConfig = &tls.Config{\n\t\t\tInsecureSkipVerify: true,\n\t\t}\n\t}\n}\n"
+        )
+        py = "import requests\n\ndef get(self, url):\n    if self.insecure:\n        return requests.get(url, verify=False)\n"
+        for path, text in (("a.go", go), ("app.py", py)):
+            with self.subTest(path=path):
+                _, result = self.invoke({path: text})
+                self.assertEqual(self.area(result, "deployment")["score"], 88)
+                self.assertTrue(self.area(result, "deployment")["partial"])
+        unguarded = "import requests\n\ndef get(self, url):\n    if ready:\n        return requests.get(url, verify=False)\n"
+        _, result = self.invoke({"app.py": unguarded})
+        self.assertEqual(self.area(result, "deployment")["score"], 69)
+
     def test_review_hints_deduct_half_without_severity_cap(self):
         def row(severity, index, review=True):
             return {"criterion": "sample", "severity": severity, "file": "example", "line": index, "review": review}

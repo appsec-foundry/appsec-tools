@@ -92,7 +92,7 @@ Deployment targets come from file names, Terraform providers, CI steps and Kuber
 
 PASSWORD-HASH follows a password-named value into a hash call on the same line or through a helper function in the same file. MD5 and SHA-1 are findings; bcrypt, Argon2, scrypt, PBKDF2 and framework password hashers are positive evidence. A helper in another file is not resolved, so Juice Shop's `security.hash` stays unrecognized, and a declared package alone proves nothing: the profile's mechanism line can name bcrypt while the hash line reports MD5.
 
-Secret checks never output a value. SECRET-TOKEN reads supported sources for AWS, GitHub, GitLab, Slack, npm, Stripe and Anthropic formats and for PEM private keys with key material; generic strings are not assessed, and documentation samples and repeated placeholder characters do not match. Secret-scanner allowlists (`.secretlintrc*`, `.gitleaks.toml`, `.gitleaksignore`, `.secrets.baseline`, `.trufflehogignore`) list known values on purpose and are not checked. SECRET-FILE and TF-STATE use the file list only. Files such as `.env`, `*.pem` and `*.key` stay on the sensitive list and are neither read nor downloaded, so whether one holds a live secret is not established. `.npmrc` is on that list as well and has no rule. Git-ignored files are not listed for a local Git checkout; a directory without Git has no such filter.
+Secret checks never output a value. SECRET-TOKEN reads supported sources for AWS, GitHub, GitLab, Slack, npm, Stripe and Anthropic formats and for PEM private keys with key material; generic strings are not assessed, and documentation samples, values introduced on their line as an example (`Example:`, `e.g.`) and repeated placeholder characters do not match. Secret-scanner allowlists (`.secretlintrc*`, `.gitleaks.toml`, `.gitleaksignore`, `.secrets.baseline`, `.trufflehogignore`) list known values on purpose and are not checked. SECRET-FILE and TF-STATE use the file list only. Files such as `.env`, `*.pem` and `*.key` stay on the sensitive list and are neither read nor downloaded, so whether one holds a live secret is not established. `.npmrc` is on that list as well and has no rule. Git-ignored files are not listed for a local Git checkout; a directory without Git has no such filter.
 
 Terraform checks read `.tf` files line by line within brace-delimited blocks of up to 200 lines. They recognize SSH or RDP open to any source in AWS, Azure and GCP firewall declarations, public storage ACLs and databases, wildcard IAM statements, and external modules without a fixed version. Whether a resource is deployed is not established. This is a narrow set, not a policy catalog.
 
@@ -292,3 +292,11 @@ directories such as `test-environments/`, `testhelpers/` and `e2e/` as tests,
 and SECRET-TOKEN skips secret-scanner allowlists such as `.secretlintrc*` and
 `.gitleaks.toml`. Values are higher than in version 6, most for large
 repositories; they are not comparable with earlier versions.
+
+Subscore policy version 8 and rule version 19 reduce false positives. Unverified
+JWT claim reads without a key and disabled certificate verification behind an
+explicit insecure option become review hints, and a fast password digest fed to
+a KDF in the same Python function no longer deducts. SECRET-TOKEN ignores values
+introduced on their line as a sample (`Example:`, `e.g.`). Go, Java and Kotlin SQL
+checks resolve a query variable only within its function, so a name reused across
+functions no longer turns literal queries into constructed ones.

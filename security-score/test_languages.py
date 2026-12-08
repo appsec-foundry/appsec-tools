@@ -75,6 +75,14 @@ class JavaDetectorTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(statuses("jvm-sql", JAVA, text), [])
 
+    def test_java_methods_resolve_a_reused_name_separately(self):
+        text = (
+            "class R {\n"
+            "  public void a(long id) {\n    String sql = \"SELECT * FROM t WHERE id = ?\";\n    jdbcTemplate.queryForList(sql, id);\n  }\n"
+            "  public void b(String n) {\n    String sql = \"SELECT * FROM t WHERE n = '\" + n + \"'\";\n    jdbcTemplate.queryForList(sql);\n  }\n}\n"
+        )
+        self.assertEqual(statuses("jvm-sql", JAVA, text), ["satisfied", "violated"])
+
     def test_kotlin_template_sql_and_spring_data_repository(self):
         self.assertEqual(statuses("jvm-sql", KOTLIN, 'fun f(n: String) = jdbcTemplate.queryForList("SELECT ${n}")\n'), ["violated"])
         self.assertEqual(statuses("jvm-sql", KOTLIN, "interface Users : JpaRepository<User, Long>\n"), ["satisfied"])
@@ -144,6 +152,14 @@ class GoDetectorTests(unittest.TestCase):
         self.assertEqual(statuses("go-sql", GO, built), ["violated"])
         prepared = "package a\n\nfunc f(id int) {\n\tstmt.Exec(id)\n}\n"
         self.assertEqual(statuses("go-sql", GO, prepared), [])
+
+    def test_a_reused_name_is_resolved_within_its_own_function(self):
+        text = (
+            "package a\n\n"
+            "func (s *S) Touch(id int64) {\n\tquery := `UPDATE users SET seen=now() WHERE id=$1`\n\ts.db.Exec(query, id)\n}\n\n"
+            "func (s *S) Exists(field string) {\n\tquery := `SELECT true FROM users WHERE ` + field + `=$1`\n\ts.db.QueryRow(query, 1)\n}\n"
+        )
+        self.assertEqual(statuses("go-sql", GO, text), ["satisfied", "violated"])
 
     def test_exec_aliases_and_variadic_shell_arguments(self):
         text = 'package a\n\nimport osexec "os/exec"\n\nfunc f(args []string) {\n\tosexec.Command("git", args...)\n}\n'
