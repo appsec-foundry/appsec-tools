@@ -346,9 +346,14 @@ class JuiceShopE2ETests(unittest.TestCase):
         self.assertTrue(architecture["limitations"])
         self.assertNotIn("Traceback", result.stderr)
 
-    def test_default_shows_only_score_and_plain_language_rating(self):
+    def test_default_shows_findings_first_and_the_lower_score_with_hints(self):
         result = self.run_mode("default")
-        self.assertRegex(result.stdout, r"\A(?:100|[1-9]?\d)/100 \((?:Bad|Very bad)\)\n\Z")
+        line = re.fullmatch(r"(\d{1,2})/100 \((Bad|Very bad)\) · with review hints (\d{1,2})/100\n", result.stdout)
+        self.assertIsNotNone(line, result.stdout)
+        findings, hints = int(line[1]), int(line[3])
+        self.assertLess(hints, findings)
+        self.assertLess(findings, 60)
+        self.assertEqual(line[2], "Bad" if findings >= 50 else "Very bad")
         self.assertIn("Reading selected sources...", result.stderr)
 
     def test_details_show_area_subscores_bars_grouped_findings_and_version(self):

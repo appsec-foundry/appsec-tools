@@ -270,9 +270,9 @@ def deductions(issues):
             shown = int(points) if points.denominator == 1 else round(float(points), 3)
             rows.append({**entry, "points": shown, "divisor": divisor, "deduction": round(float(points / divisor), 3)})
     # Round once, half upwards, using exact rational arithmetic.
-    value = max(Fraction(0), min(Fraction(cap), 100 - total))
+    value = max(Fraction(0), 100 - total)
     rounded = (2 * value.numerator + value.denominator) // (2 * value.denominator)
-    return rounded, rows, cap
+    return min(rounded, cap), rows, cap, rounded
 
 
 def assess(result, files, budget):
@@ -440,7 +440,8 @@ def assess(result, files, budget):
                 "id": name, "title": domain["title"], "applicable": False, "score": None,
                 "rating": "Not applicable", "reason": "No AI integration or agent configuration was recognized.",
                 "coverage": "not applicable", "controls": [], "gaps": [], "breakdown": [],
-                "severity_cap": 100, "independent_weaknesses": 0,
+                "severity_cap": 100, "confirmed_score": None, "score_before_cap": None,
+                "independent_weaknesses": 0,
                 "limitations": list(domain.get("limitations", [])),
             })
             continue
@@ -453,8 +454,8 @@ def assess(result, files, budget):
         entries = list(issues[name].values())
         # A confirmed finding at the same criterion and location owns a review hint.
         unconfirmed = [row for key, row in sorted(reviews[name].items(), key=lambda p: str(p[0])) if key not in issues[name]]
-        confirmed_value = deductions(entries)[0]
-        value, breakdown, cap = deductions(entries + unconfirmed)
+        value, breakdown, cap, before_cap = deductions(entries + unconfirmed)
+        confirmed_value = deductions(entries)[0] if unconfirmed else value
         positive_basis = len(observed[name]) >= CONFIG["minimum_positive_criteria"] and not gaps[name]
         # Any evidence gives an indicative value; with gaps it is labelled partial.
         assessable = bool(entries or unconfirmed or observed[name])
@@ -475,9 +476,11 @@ def assess(result, files, budget):
             "id": name, "title": domain["title"], "applicable": True, "score": value if assessable else None,
             "rating": rating(value) if assessable else "Not assessed", "reason": reason,
             "coverage": "limited" if gaps[name] else "assessed static criteria",
-            # Confirmed findings below the threshold are conclusive; any other value
-            # with gaps is indicative, as unconfirmed evidence could move it.
-            "partial": assessable and bool(gaps[name]) and confirmed_value >= unfavorable(),
+            "confirmed_score": confirmed_value if entries else None,
+            "score_before_cap": before_cap if assessable else None,
+            "partial": assessable and bool(gaps[name]) and (
+                confirmed_value >= unfavorable() or rating(confirmed_value) != rating(value)
+            ),
             "controls": sorted(observed[name]), "gaps": sorted(gaps[name]),
             "breakdown": breakdown, "severity_cap": cap, "independent_weaknesses": len(entries),
             "limitations": list(domain.get("limitations", [])),
@@ -485,15 +488,19 @@ def assess(result, files, budget):
     complete_basis = all(s["score"] is not None and not s["gaps"] for s in subscores if s["applicable"])
     assessed = [s for s in subscores if s["score"] is not None]
     if assessed:
-        # The lowest rated area gives the overall value. It is conclusive only on a
-        # complete basis or when confirmed findings alone put it below the threshold.
-        worst = min(assessed, key=lambda s: s["score"])
+        worst = min(assessed, key=lambda s: (s["score"], s["partial"]))
         overall = {"rating": worst["rating"], "reason": f"{worst['title']}: {worst['reason']}"}
-        if worst["partial"] or (worst["score"] >= unfavorable() and not complete_basis):
+        # Positive controls can establish a basis without any deductions. Areas
+        # with review hints alone have no score independent of those hints.
+        basis = min((s["confirmed_score"] if s["confirmed_score"] is not None else 100
+                     for s in assessed if s["confirmed_score"] is not None or s["controls"]), default=None)
+        overall["score_without_review_hints"] = basis
+        if not complete_basis and (basis is None or basis >= unfavorable() or rating(basis) != worst["rating"]):
             overall["partial"] = True
             overall["reason"] = f"{overall['reason'].rstrip('.')} ({'; '.join(partial_causes(subscores))})."
     else:
-        overall = {"rating": "Not assessed", "reason": "No area has evidence for an assessment."}
+        overall = {"rating": "Not assessed", "score_without_review_hints": None,
+                   "reason": "No area has evidence for an assessment."}
     # Explicitly remove every legacy scalar/group index from this output contract.
     for key in ("score", "grade", "observed_score", "areas", "origin_groups"):
         result.pop(key, None)
@@ -524,6 +531,28 @@ def partial_causes(subscores):
     return causes
 
 
+def assessment_summary(result, style):
+    applicable = [s for s in result["subscores"] if s["applicable"]]
+    rated = [s for s in applicable if s["score"] is not None]
+    if not rated:
+        return style.paint("Not assessed", "bold")
+    with_hints = min(s["score"] for s in rated)
+    basis = result["overall"]["score_without_review_hints"]
+    if basis is None:
+        parts = [f"Review hints only: {with_hints}/100"]
+    else:
+        parts = [style.paint(f"{basis}/100 ({rating(basis)})", style.band(basis), "bold")]
+        if with_hints != basis:
+            parts.append(f"with review hints {with_hints}/100")
+    if (basis is None or basis >= unfavorable()) and any(s["gaps"] for s in applicable):
+        if len(rated) < len(applicable):
+            parts.append(f"{len(rated)} of {len(applicable)} areas rated")
+        else:
+            complete = sum(not s["gaps"] for s in rated)
+            parts.append(f"{complete} of {len(applicable)} areas fully assessed")
+    return f" {style.dot} ".join(parts)
+
+
 def render(result, details=False, style=None):
     from score_reporting import (
         ai_profile, architecture_profile, dependency_profile, entry, identity_profile,
@@ -533,11 +562,7 @@ def render(result, details=False, style=None):
     from score_style import BAR_WIDTH, Style
 
     style = style or Style()
-    values = [row["score"] for row in result["subscores"] if row["score"] is not None]
-    value = min(values) if values and result["overall"]["rating"] != "Not assessed" else None
-    label = ", partial" if result["overall"].get("partial") else ""
-    summary = "Not assessed" if value is None else f"{value}/100 ({rating(value)}{label})"
-    summary = style.paint(summary, style.band(value), "bold")
+    summary = assessment_summary(result, style)
     if not details:
         return summary
 
@@ -571,6 +596,13 @@ def render(result, details=False, style=None):
             + f"  {bar}  "
             + style.paint(row["rating"] + (", partial" if row.get("partial") else ""), style.band(row["score"]))
         )]
+        before_cap = row.get("score_before_cap")
+        if before_cap is not None and before_cap > row["severity_cap"]:
+            lines += note(style, f"After deductions: {before_cap}/100. Severity cap: {row['severity_cap']}/100.")
+        confirmed = row.get("confirmed_score")
+        if confirmed is not None and confirmed != row["score"]:
+            lines += note(style, f"Scored findings alone: {confirmed}/100 ({rating(confirmed)}). "
+                          f"Including review hints: {row['score']}/100.")
         groups = defaultdict(list)
         for item in row["breakdown"]:
             groups[(tuple(item["rules"]), bool(item.get("review")))].append(item)
@@ -618,7 +650,12 @@ def render(result, details=False, style=None):
                 location = f"{safe(first['file'])}:{safe(first['pointer'])}"
                 more = f" (+{len(items) - 1} more)" if len(items) > 1 else ""
                 lines += entry(style, tag, safe(reason), location + more)
-            protected = [item for item in result.get("boundary_evidence", []) if item["status"] == "satisfied"]
+            boundaries = result.get("boundary_evidence", [])
+            handlers = {(item["file"], item["source"]["offset"]) for item in boundaries
+                        if item["status"] == "violated" and "offset" in item["source"]}
+            if handlers:
+                lines += note(style, f"Request data embedded in SQL in {plural(len(handlers), 'recognized handler')}.")
+            protected = [item for item in boundaries if item["status"] == "satisfied"]
             for item in protected[:2]:
                 lines += entry(style, style.paint(f"{'OK':<8}", "green"), safe(item["reason"]),
                                f"{safe(item['file'])}:{item['line']}")

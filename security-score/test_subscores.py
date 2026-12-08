@@ -275,11 +275,11 @@ app.websocket('/private-events', handler);
     def test_review_hints_deduct_half_without_severity_cap(self):
         def row(severity, index, review=True):
             return {"criterion": "sample", "severity": severity, "file": "example", "line": index, "review": review}
-        value, rows, cap = assessment.deductions([row("high", 1)])
+        value, rows, cap, _ = assessment.deductions([row("high", 1)])
         self.assertEqual((value, cap, rows[0]["points"], rows[0]["deduction"]), (88, 100, 12.5, 12.5))
         self.assertEqual(assessment.deductions([row("critical", 1)])[:3:2], (75, 100))
         # A confirmed finding comes first in its criterion and keeps its cap.
-        value, rows, cap = assessment.deductions([row("high", 1), row("high", 2, review=False)])
+        value, rows, cap, _ = assessment.deductions([row("high", 1), row("high", 2, review=False)])
         self.assertEqual((value, cap, [r.get("review") for r in rows]), (69, 69, [False, True]))
 
     def test_review_weight_is_validated(self):
@@ -307,7 +307,7 @@ app.websocket('/private-events', handler);
         self.assertEqual([(r["rules"], r["review"]) for r in data["breakdown"]], [(["JVM-SQL"], True)])
         self.assertIn("(review hint)", data["reason"])
         self.assertTrue(result["overall"]["partial"])
-        self.assertEqual(score.render(result), "88/100 (Good, partial)")
+        self.assertEqual(score.render(result), "Review hints only: 88/100 · 1 of 5 areas rated")
         details = score.render(result, details=True, style=Style(color=False, unicode=False, width=200))
         self.assertIn("-12.5 points, review hint", details)
         self.assertIn("Partial overall score, indicative only: 1 of 5 areas rated;", details)
@@ -331,6 +331,29 @@ app.websocket('/private-events', handler);
         self.assertFalse(data["partial"])
         self.assertNotIn("partial", result["overall"])
         self.assertEqual(score.render(result), "69/100 (Needs improvement)")
+
+    def test_review_hints_change_the_displayed_unfavorable_band(self):
+        _, result = self.invoke({"app.py": (
+            "eval(input())\nsubprocess.run(cmd, shell=True)\n"
+            "cursor.execute('SELECT ' + name)\npickle.loads(data)\n"
+        )})
+        data = self.area(result, "data")
+        self.assertEqual((data["confirmed_score"], data["score"], data["partial"]), (69, 38, True))
+        self.assertEqual(score.render(result), "69/100 (Needs improvement) · with review hints 38/100")
+        details = score.render(result, details=True)
+        self.assertIn("Scored findings alone: 69/100 (Needs improvement).", details)
+        self.assertIn("Including review hints: 38/100.", details)
+
+    def test_another_area_can_establish_the_same_unfavorable_overall_band(self):
+        _, result = self.invoke({"app.py": (
+            "eval(input())\nsubprocess.run(cmd, shell=True)\npickle.loads(data)\n"
+            + "requests.get(url, verify=False)\n" * 3
+        )})
+        data = self.area(result, "data")
+        deployment = self.area(result, "deployment")
+        self.assertEqual((data["score"], data["confirmed_score"], data["partial"]), (50, 69, True))
+        self.assertEqual((deployment["score"], deployment["partial"]), (56, False))
+        self.assertEqual(score.render(result), "56/100 (Bad) · with review hints 50/100")
 
     def test_partial_reason_names_its_causes(self):
         def area(score_value, gaps=(), review=False, applicable=True):
@@ -397,11 +420,12 @@ app.websocket('/private-events', handler);
         self.assertEqual(sum(title in text for title in ("Architecture & isolation", "Identity & access", "Data & processing", "Dependencies & supply chain", "Deployment & operations", "AI & agents")), 6)
         self.assertIn("69/100 (Needs improvement)", text)
         self.assertEqual(text.count("░"), 3)
+        self.assertIn("After deductions: 75/100. Severity cap: 69/100.", text)
 
     def test_compact_output_labels_partial_positive_evidence(self):
         for files, expected in (
             ({"README.md": "Example\n"}, "Not assessed"),
-            ({"app.py": "ast.literal_eval(value)\ncursor.execute('SELECT 1')\n"}, "100/100 (Very good, partial)"),
+            ({"app.py": "ast.literal_eval(value)\ncursor.execute('SELECT 1')\n"}, "100/100 (Very good) · 1 of 5 areas rated"),
         ):
             _, result = self.invoke(files)
             self.assertEqual(score.render(result), expected)

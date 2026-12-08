@@ -44,9 +44,10 @@ evidence gaps: a scored deduction, a review hint or one recognized control
 criterion. Review hints deduct `review_weight` (0.5) times their severity
 deduction and impose no severity cap; a confirmed finding of the same criterion
 and location takes precedence. A value with gaps is labelled **partial** and is
-indicative only: more evidence or a resolved review hint could change it. A value
-below 70 from scored deductions alone is conclusive and carries no label; one that
-needs review hints to fall below 70 stays partial. An area with only unresolved
+indicative only: more evidence or a resolved review hint could change it. Since policy version 9, an unfavorable rating (below 70) carries no partial label
+when scored deductions alone establish the displayed band. For example, a high
+finding gives 69. Three high review hints in other criteria of that area bring
+the score to 38. The result is **Very bad, partial**. An area with only unresolved
 checks or required-review gaps stays **Not assessed**. For example, one
 explicitly disabled certificate-validation check gives Deployment
 **69/100 · Needs improvement · limited evidence**, and one Spring Boot Actuator `*` exposure
@@ -62,7 +63,7 @@ legacy score still require every file.
 Application source in a language without rules, such as Ruby, PHP, C#, Scala,
 Groovy or JSP, leaves Architecture, Identity and Data with an unresolved
 source-coverage gap: any value there is partial unless scored deductions alone
-put it below 70. `--details` names these
+establish the same unfavorable band. `--details` names these
 files by language. Shell and PowerShell scripts do not count as application source.
 
 ## Context-sensitive observations
@@ -152,14 +153,19 @@ cannot cancel them.
 | 50–59 | Bad |
 | 0–49 | Very bad |
 
-The overall verdict takes the lowest rated area, with its main reason. It is
+In JSON/YAML the overall rating takes the lowest rated area including review hints, with its main reason. It is
 conclusive, for example `69/100 (Needs improvement)`, when all applicable areas have a complete
-basis or when that area falls below 70 from scored deductions alone. Otherwise it
-is a partial overall number, such as `88/100 (Good, partial)`, with
+basis or when scored findings in any area establish the same unfavorable band. Otherwise it
+is an indicative number, such as 88 for a high review hint alone, with
 `overall.partial: true` and the number of rated areas in the reason. Only when no
 area has any evidence is the overall result Not assessed.
 This is a minimum, not an average or another independently calculated score.
-Coverage never changes point weights.
+Coverage never changes point weights. A score below 70 from scored findings is a
+reason to review the affected area. The 50-point boundary separates rating bands;
+using it to assign urgency or judge the entire architecture would require independent
+calibration. Architecture details report how many recognized request handlers embed
+request data in SQL, counting each affected handler once across query locations.
+This count describes observed handlers. Coverage of all application handlers is unknown.
 
 ## AI & agents
 
@@ -384,13 +390,24 @@ security-score /selected/repository --json
 security-score /selected/repository --yaml
 ```
 
-The default assessment supports internal repository scans. Compact text contains
-only `score/100 (plain-language rating)`, `score/100 (plain-language rating, partial)`
-for a partial overall number, or `Not assessed`. `--details` adds the tool version and colored bars,
+The default assessment supports internal repository scans. The compact line leads
+with the lowest area score derived from scored findings or supported controls.
+When review deductions lower the minimum, both values appear, for example
+`69/100 (Needs improvement) · with review hints 38/100`. Hint-only results
+start with `Review hints only`. A favorable result with evidence gaps and a
+hint-only result show how many applicable areas were rated. If all were rated
+but gaps remain, the count describes fully assessed areas. No evidence gives
+`Not assessed`. JSON/YAML expose the headline basis as
+`overall.score_without_review_hints` (null when absent) and keep the rating
+including hints and its `partial` indicator. `--details` adds the tool version and colored bars,
 with up to three grouped finding types per area, readable architecture and
 dependency-check outcomes and one coverage summary;
 Internal criterion IDs, unresolved-check lists and formula traces remain in
-JSON/YAML, which retain every occurrence, deduction and gap. `--score` remains a
+JSON/YAML, which retain every occurrence, deduction and gap. A rated area's
+`score_before_cap` is the rounded value before the severity cap. Its
+`confirmed_score` includes only scored findings and is null when there are none.
+Details show a binding cap and compare the two scores when review hints change a
+number supported by scored findings. `--score` remains a
 compatible alias; it cannot be combined with change selection, Analyzer,
 `--quiet`, or rule-listing operations. Use `--legacy-score` for the previous text
 or structured single-score result. Numeric `--quiet`, change relevance and

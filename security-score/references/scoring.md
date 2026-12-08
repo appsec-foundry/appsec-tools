@@ -300,3 +300,10 @@ a KDF in the same Python function no longer deducts. SECRET-TOKEN ignores values
 introduced on their line as a sample (`Example:`, `e.g.`). Go, Java and Kotlin SQL
 checks resolve a query variable only within its function, so a name reused across
 functions no longer turns literal queries into constructed ones.
+
+Subscore policy version 9 keeps the numeric weights and rating thresholds from
+version 8. An unfavorable rating that needs review hints to reach its displayed
+band now carries the structured partial indicator. Compact text leads with the
+score from findings or controls and shows any lower value from review hints. Details show a binding severity cap, the
+effect of review hints alongside scored findings, and the number of recognized
+handlers with unsafe request-to-SQL flows.

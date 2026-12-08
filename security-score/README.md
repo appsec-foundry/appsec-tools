@@ -5,8 +5,8 @@ as `69/100 (Needs improvement)`. `--details` shows a colored overview with bars,
 evidence coverage and the tool version. Its areas are Architecture & isolation,
 Identity & access, Data & processing, Dependencies & supply chain, Deployment
 & operations, and AI & agents. An area without any evidence stays Not assessed;
-with incomplete evidence the result is an indicative number marked partial, such
-as `88/100 (Good, partial)`. AI & agents is Not applicable when no AI use is recognized.
+when evidence is limited, the summary gives the number of areas rated or identifies
+a score based solely on review hints. AI & agents is Not applicable when no AI use is recognized.
 
 It reads Python, JavaScript/TypeScript, Java, Kotlin (including Spring Boot) and
 Go source plus selected configuration with fixed rules, without model calls
@@ -35,14 +35,13 @@ Security relevance: high · 0 introduced, 0 worsened findings
 The repository example contains one explicitly disabled certificate check.
 Unavailable evidence remains separate from that established weakness.
 
-The default output contains only the score and rating; `--score` is an alias.
-The overall number takes the lowest rated subscore. An area is rated as soon as it
-has any evidence: a finding, a review hint or a recognized control. Review hints,
-such as concatenated SQL whose input source is unknown, deduct half the points of
-a confirmed finding. Unless every applicable area has complete evidence, the number
-is indicative and marked `partial` (`88/100 (Good, partial)`): more evidence could
-change it. Values below 70 from confirmed findings alone are conclusive and carry
-no partial label. One finding of high severity or lower never gives Very bad on its
+The default line shows the lowest area score supported by scored findings or
+recognized controls. If open review hints lower that number, it shows both:
+`69/100 (Needs improvement) · with review hints 38/100`. If review hints are the
+only evidence, the line identifies them explicitly. A favorable score with limited
+evidence includes coverage, for example `100/100 (Very good) · 1 of 5 areas rated`.
+A score below 70 from scored findings calls for review of the affected area.
+One finding of high severity or lower never gives Very bad on its
 own, and repeating the same weakness in many files counts for at most twice one
 occurrence; several different weaknesses add up. Only a repository with no evidence in any area gives Not
 assessed. Incomplete processing retains a nonzero exit status; details and
@@ -52,7 +51,9 @@ to retain the previous single-score JSON/YAML schema.
 
 `--details` adds the tool version, repository overview, colored bars and up to
 three grouped finding types per area, with point deductions, readable dependency
-check outcomes and one coverage summary.
+check outcomes and one coverage summary. Details show when a severity cap limits
+the score, how review hints change it, and how many recognized handlers embed
+request data in SQL.
 Incomplete processing is highlighted below the scope. Unrated areas have no bar;
 rated bars color the filled portion and leave the remainder dim. Profiles stay
 with their area, and Compose services are grouped by source file with their
@@ -93,9 +94,9 @@ For a fixture with one explicitly disabled certificate check, Deployment is
 The compact output is `69/100 (Needs improvement)`; details name certificate validation as the reason.
 
 A Spring Boot fixture whose only finding is `management.endpoints.web.exposure.include=*`
-shows `92/100 (Very good, partial)`; details list the SPRING-EXPOSURE deduction under
+shows `92/100 (Very good) · 1 of 5 areas rated`; details list the SPRING-EXPOSURE deduction under
 Deployment and leave the other areas Not assessed. A Java file whose only
-observation is SQL built by concatenation shows `88/100 (Good, partial)`: the
+observation is SQL built by concatenation shows `Review hints only: 88/100 · 1 of 5 areas rated`: the
 JVM-SQL review hint deducts 12.5 points under Data. If the concatenated value is a
 Spring `@RequestParam` in the same method, the result is `69/100 (Needs improvement)`: the flow
 is a confirmed Architecture finding.

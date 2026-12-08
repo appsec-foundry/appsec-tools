@@ -2,7 +2,12 @@
 
 The default engine checks selected patterns in source files, dependencies, and available repository settings. It reports a score from **0 to 100: higher is better**. The score describes what these checks found; it is neither a percentage of requirements met nor an estimate of attack probability.
 
-## How the score is calculated
+The current CLI leads with evidence from scored findings or recognized controls.
+For example, `69/100 (Needs improvement) · with review hints 38/100` shows how
+open hints affect the assessment. See [Security subscores](references/subscores.md)
+for the current calculation. The A–F calculation below applies to `--legacy-score`.
+
+## How the legacy score is calculated
 
 1. Each assessed area, such as execution or transport, starts with 100 points.
 2. Findings deduct points from their area. More severe findings deduct more points. The first three findings of a rule count, including across files; further findings stay in the output but deduct nothing.

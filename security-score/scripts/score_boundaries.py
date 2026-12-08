@@ -319,7 +319,8 @@ def inspect(files, budget):
                             "rule": RULE, "criterion": "query-binding", "status": status,
                             "file": path, "line": text.count("\n", 0, position) + 1,
                             "severity": "high", "area": "architecture", "certainty": "source-flow",
-                            "reason": reason, "source": {"file": path, "line": text.count("\n", 0, opening) + 1},
+                            "reason": reason,
+                            "source": {"file": path, "line": text.count("\n", 0, opening) + 1, "offset": opening},
                             "database_declaration": declaration,
                         })
     return observations
@@ -681,7 +682,7 @@ def request_flows(files, budget):
                 found.append({
                     "rule": RULE, "criterion": "query-binding", "status": status, "file": path, "line": line,
                     "severity": "high", "area": "architecture", "certainty": "source-flow", "reason": reason,
-                    "source": {"file": path, "line": source.line(method.head)},
+                    "source": {"file": path, "line": source.line(method.head), "offset": method.head},
                 })
         sinks = list(command_sinks(source, go))
         for (position, elements), owner in zip(sinks, innermost(bodies, [s[0] for s in sinks])):

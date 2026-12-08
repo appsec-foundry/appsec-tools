@@ -141,6 +141,7 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
         source = PRELUDE + "function handler(req: Request) {\n" + "db.query(`SELECT ${req.body.id}`)\n" * 2 + "}"
         _, result = self.invoke({"app.ts": source})
         self.assertEqual(self.area(result, "architecture")["score"], 63)
+        self.assertIn("SQL in 1 recognized handler.", score.render(result, details=True))
         pod = {"apiVersion": "v1", "kind": "Pod", "spec": {"containers": [{"securityContext": {
             "privileged": False, "allowPrivilegeEscalation": False, "runAsNonRoot": True,
             "capabilities": {"drop": ["ALL"]},
@@ -153,6 +154,13 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
         architecture = self.area(result, "architecture")
         self.assertEqual((architecture["score"], architecture["partial"]), (100, True))
         self.assertIn("query-binding: request-to-database flow requires review", architecture["gaps"])
+
+    def test_handler_breadth_survives_saturation_and_same_line_declarations(self):
+        handler = "function h%d(req: Request) { db.query('SELECT ' + req.params.id) }"
+        source = PRELUDE + "\n".join(handler % i for i in range(28)) + "\n" + handler % 28 + " " + handler % 29
+        _, result = self.invoke({"app.ts": source})
+        self.assertEqual(self.area(result, "architecture")["score"], 50)
+        self.assertIn("SQL in 30 recognized handlers.", score.render(result, details=True))
 
     def test_unbalanced_input_and_patch_fragments_do_not_establish_protection(self):
         text = PRELUDE + "function handler(req: Request) { db.query('SELECT 1', [req.body.id]) }"

@@ -4301,7 +4301,7 @@
     ]
   },
   "subscore_policy": {
-    "version": 8,
+    "version": 9,
     "deductions": {
       "critical": 50,
       "high": 25,

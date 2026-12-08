@@ -464,7 +464,7 @@ How to change rules and weights is described in the
 
 ## Security subscores
 
-Repository scans show only the overall number and plain-language rating by default, for example `59/100 (Bad)`. The number is the lowest rated subscore, never an average. Unless every applicable area has complete evidence, the number is indicative and marked partial, such as `88/100 (Good, partial)`; only a repository without any evidence gives Not assessed. `--details` shows the tool version and the six areas with colored bars and grouped findings. `--score` remains a compatible alias; `--legacy-score` selects the previous single score. Combine it with `--details`, `--json` or `--yaml`. See [criteria, endpoint profiles and compatibility](subscores.md).
+Repository scans show the lowest supported area score and rating first. If review hints lower the overall number, the compact line adds their result, for example `69/100 (Needs improvement) · with review hints 38/100`. A favorable score with limited evidence includes an area count. A result based solely on review hints says so. Only a repository without any evidence gives Not assessed. `--details` shows the tool version and the six areas with colored bars and grouped findings. `--score` remains a compatible alias; `--legacy-score` selects the previous single score. Combine it with `--details`, `--json` or `--yaml`. See [criteria, endpoint profiles and compatibility](subscores.md).
 
 Architecture scoring uses supported data-access boundary and isolation controls.
 See [automatic boundary coverage](subscores.md#automatic-data-access-boundaries)
