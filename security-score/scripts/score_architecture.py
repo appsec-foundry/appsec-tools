@@ -787,16 +787,27 @@ PRIVATE_KEY = re.compile(
 )
 
 
+# A sample introduced on its own line, e.g. help text "Example: KEY=-----BEGIN ...".
+SAMPLE_PREFIX = re.compile(r"(?i)\b(?:example|sample|for instance)\b|\be\.g\.")
+
+
 def secret_token_observations(text):
     """Lines only: a matched value never leaves this function."""
     breaks = [match.start() for match in re.finditer("\n", text)]
+
+    def documented(match):
+        start = text.rfind("\n", 0, match.start()) + 1
+        return bool(SAMPLE_PREFIX.search(text[start : match.start()]))
+
     rows = {
         bisect_right(breaks, match.start()) + 1
         for match in SECRET_FORMATS.finditer(text)
         # Documentation samples and repeated placeholder characters.
-        if "EXAMPLE" not in match[0].upper() and len(set(match[0])) >= 12
+        if "EXAMPLE" not in match[0].upper() and len(set(match[0])) >= 12 and not documented(match)
     } | {
-        bisect_right(breaks, match.start()) + 1 for match in PRIVATE_KEY.finditer(text)
+        bisect_right(breaks, match.start()) + 1
+        for match in PRIVATE_KEY.finditer(text)
+        if not documented(match)
     }
     return [(number, "violated") for number in sorted(rows)]
 

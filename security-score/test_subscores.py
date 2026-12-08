@@ -131,7 +131,7 @@ app.websocket('/private-events', handler);
                     self.assertIn("Assessment incomplete", out.getvalue())
                     self.assertEqual(out.getvalue().count("Duration:"), 1)
                 else:
-                    self.assertEqual(out.getvalue(), "59/100 (Bad)\n")
+                    self.assertEqual(out.getvalue(), "69/100 (Needs improvement)\n")
                     self.assertNotIn("Processing incomplete", err.getvalue())
 
     def test_one_safe_pattern_gives_only_a_partial_indication(self):
@@ -144,24 +144,24 @@ app.websocket('/private-events', handler);
         self.assertEqual((result["overall"]["rating"], result["overall"]["partial"]), ("Very good", True))
         self.assertFalse({"score", "observed_score", "grade", "areas", "origin_groups"} & result.keys())
 
-    def test_confirmed_disable_retains_bad_rating_despite_missing_context(self):
+    def test_confirmed_disable_retains_unfavorable_rating_despite_missing_context(self):
         status, result = self.invoke({"app.py": "import requests\nrequests.get(url, verify=False)\n"})
         area = self.area(result, "deployment")
-        self.assertEqual((area["score"], area["rating"]), (59, "Bad"))
-        self.assertEqual(result["overall"]["rating"], "Bad")
+        self.assertEqual((area["score"], area["rating"]), (69, "Needs improvement"))
+        self.assertEqual(result["overall"]["rating"], "Needs improvement")
         self.assertEqual(status, 2)
         self.assertEqual(area["coverage"], "limited")
 
     def test_overlapping_tls_rules_deduct_once(self):
         _, result = self.invoke({"app.py": "import ssl\nctx = ssl.create_default_context()\nctx.check_hostname = False\n"})
         area = self.area(result, "deployment")
-        self.assertEqual(area["score"], 59)
+        self.assertEqual(area["score"], 69)
         self.assertEqual(area["independent_weaknesses"], 1)
         self.assertEqual(set(area["breakdown"][0]["rules"]), {"PY-TLS", "PY-TLS-CONTEXT"})
 
     def test_password_hash_overlap_has_one_owner_across_domains(self):
         _, result = self.invoke({"app.py": "import hashlib\nast.literal_eval(value)\ncursor.execute('SELECT 1')\nhashed = hashlib.md5(password.encode()).hexdigest()\n"})
-        self.assertEqual(self.area(result, "identity")["score"], 59)
+        self.assertEqual(self.area(result, "identity")["score"], 69)
         self.assertEqual(self.area(result, "data")["score"], 100)
         self.assertEqual(sum(len(row["breakdown"]) for row in result["subscores"]), 1)
         self.assertEqual(set(self.area(result, "identity")["breakdown"][0]["rules"]), {"PASSWORD-HASH", "PY-HASH"})
@@ -177,7 +177,19 @@ app.websocket('/private-events', handler);
         for count in (1, 2, 3, 4):
             _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n" * count})
             values.append(self.area(result, "deployment")["score"])
-        self.assertEqual(values, [59, 39, 25, 15])
+        self.assertEqual(values, [69, 63, 56, 53])
+
+    def test_repetition_of_one_weakness_is_bounded(self):
+        # 25 + 12.5 + 6.25 + ... approaches 50: one repeated pattern in a large
+        # repository cannot alone exhaust an area.
+        _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n" * 40})
+        self.assertEqual(self.area(result, "deployment")["score"], 50)
+
+    def test_single_non_critical_weakness_never_gives_the_lowest_rating(self):
+        for severity in ("high", "medium", "low"):
+            value = assessment.deductions([{"criterion": "sample", "severity": severity, "file": "example", "line": 1}])[0]
+            self.assertGreaterEqual(value, 50, severity)
+        self.assertEqual(assessment.deductions([{"criterion": "sample", "severity": "critical", "file": "example", "line": 1}])[0], 49)
 
     def test_unrelated_passes_do_not_offset_a_serious_weakness(self):
         base = {"app.py": "requests.get(url, verify=False)\n"}
@@ -188,8 +200,8 @@ app.websocket('/private-events', handler);
     def test_constant_dynamic_and_external_execution_have_distinct_evidence(self):
         for text, expected, disposition in (
             ("eval('1 + 1')", None, "neutral"),
-            ("eval(payload)", 80, "review"),  # high review hint: half of 41
-            ("eval(input())", 59, None),
+            ("eval(payload)", 88, "review"),  # high review hint: half of 25
+            ("eval(input())", 69, None),
         ):
             with self.subTest(text=text):
                 _, result = self.invoke({"app.py": text + "\n"})
@@ -204,26 +216,71 @@ app.websocket('/private-events', handler);
         self.assertFalse(self.area(result, "data")["partial"])
         # A review hint or a known gap leaves only a partial, indicative value.
         _, result = self.invoke({**files, "other.py": "eval(payload)\n"})
-        self.assertEqual((self.area(result, "data")["score"], self.area(result, "data")["partial"]), (80, True))
+        self.assertEqual((self.area(result, "data")["score"], self.area(result, "data")["partial"]), (88, True))
         _, result = self.invoke(files, "--checks", "PY-EXEC,PY-SQL")
         self.assertEqual((self.area(result, "data")["score"], self.area(result, "data")["partial"]), (100, True))
 
     def test_new_ranges_make_small_deductions_and_fixes_visible(self):
         def row(severity, index):
             return {"criterion": "sample", "severity": severity, "file": "example", "line": index}
-        self.assertEqual(assessment.deductions([row("low", 1)])[0], 97)
-        self.assertEqual(assessment.deductions([row("medium", 1)])[0], 88)
-        self.assertEqual(assessment.deductions([row("medium", 1), row("medium", 2)])[0], 82)
+        self.assertEqual(assessment.deductions([row("low", 1)])[0], 98)
+        self.assertEqual(assessment.deductions([row("medium", 1)])[0], 92)
+        self.assertEqual(assessment.deductions([row("medium", 1), row("medium", 2)])[0], 88)
+
+    def test_unverified_claim_peek_is_a_review_hint_but_disabled_verification_is_not(self):
+        peek = "import jwt\npayload = jwt.decode(token, options={'verify_signature': False})\n"
+        _, result = self.invoke({"app.py": peek})
+        self.assertEqual([(h["rule"], h["disposition"]) for h in result["review_hints"]], [("PY-JWT", "review")])
+        self.assertEqual(self.area(result, "identity")["score"], 88)
+        for text in (
+            "import jwt\npayload = jwt.decode(token, key, options={'verify_signature': False})\n",
+            "import jwt\npayload = jwt.decode(token, algorithms=['none'])\n",
+        ):
+            with self.subTest(text=text):
+                _, result = self.invoke({"app.py": text})
+                self.assertEqual(self.area(result, "identity")["score"], 69)
+        go = 'package a\n\nfunc f(raw string) {\n\tparser.ParseUnverified(raw, &claims)\n}\n'
+        _, result = self.invoke({"a.go": go})
+        self.assertEqual([(h["rule"], h["disposition"]) for h in result["review_hints"]], [("GO-JWT", "review")])
+
+    def test_fast_digest_before_a_password_kdf_is_a_pre_hash(self):
+        text = (
+            "import hashlib\n\nclass H(PBKDF2PasswordHasher):\n"
+            "    def encode(self, password, salt):\n"
+            "        digest = hashlib.sha512(password.encode()).digest()\n"
+            "        return self.pbkdf2_round(digest, salt)\n"
+        )
+        _, result = self.invoke({"app.py": text})
+        self.assertIn(("PASSWORD-HASH", "neutral"), [(h["rule"], h["disposition"]) for h in result["review_hints"]])
+        self.assertEqual(self.area(result, "identity")["breakdown"], [])
+        plain = "import hashlib\n\ndef store(password):\n    return hashlib.sha512(password.encode()).hexdigest()\n"
+        _, result = self.invoke({"app.py": plain})
+        self.assertEqual(self.area(result, "identity")["score"], 69)
+
+    def test_tls_disabled_behind_an_explicit_opt_in_is_a_review_hint(self):
+        go = (
+            "package a\n\nfunc build(r *R) {\n\tif r.ignoreTLSErrors {\n"
+            "\t\ttransport.TLSClientConfig = &tls.Config{\n\t\t\tInsecureSkipVerify: true,\n\t\t}\n\t}\n}\n"
+        )
+        py = "import requests\n\ndef get(self, url):\n    if self.insecure:\n        return requests.get(url, verify=False)\n"
+        for path, text in (("a.go", go), ("app.py", py)):
+            with self.subTest(path=path):
+                _, result = self.invoke({path: text})
+                self.assertEqual(self.area(result, "deployment")["score"], 88)
+                self.assertTrue(self.area(result, "deployment")["partial"])
+        unguarded = "import requests\n\ndef get(self, url):\n    if ready:\n        return requests.get(url, verify=False)\n"
+        _, result = self.invoke({"app.py": unguarded})
+        self.assertEqual(self.area(result, "deployment")["score"], 69)
 
     def test_review_hints_deduct_half_without_severity_cap(self):
         def row(severity, index, review=True):
             return {"criterion": "sample", "severity": severity, "file": "example", "line": index, "review": review}
         value, rows, cap = assessment.deductions([row("high", 1)])
-        self.assertEqual((value, cap, rows[0]["points"], rows[0]["deduction"]), (80, 100, 20.5, 20.5))
-        self.assertEqual(assessment.deductions([row("critical", 1)])[:3:2], (70, 100))
+        self.assertEqual((value, cap, rows[0]["points"], rows[0]["deduction"]), (88, 100, 12.5, 12.5))
+        self.assertEqual(assessment.deductions([row("critical", 1)])[:3:2], (75, 100))
         # A confirmed finding comes first in its criterion and keeps its cap.
         value, rows, cap = assessment.deductions([row("high", 1), row("high", 2, review=False)])
-        self.assertEqual((value, cap, [r.get("review") for r in rows]), (49, 59, [False, True]))
+        self.assertEqual((value, cap, [r.get("review") for r in rows]), (69, 69, [False, True]))
 
     def test_review_weight_is_validated(self):
         for weight in (0, -0.5, 1.5, True, "0.5", None):
@@ -231,34 +288,49 @@ app.websocket('/private-events', handler);
                 with self.assertRaises(ValueError):
                     assessment.validate_policy()
 
+    def test_policy_keeps_single_weaknesses_out_of_the_lowest_rating(self):
+        for deductions, caps in (
+            ({"critical": 61, "high": 51, "medium": 8, "low": 2}, None),  # one high below 50
+            (None, {"critical": 49, "high": 70, "medium": 100, "low": 100}),  # high reaches OK
+            (None, {"critical": 50, "high": 69, "medium": 100, "low": 100}),  # critical above Very bad
+        ):
+            changes = {k: v for k, v in (("deductions", deductions), ("caps", caps)) if v}
+            with self.subTest(**changes), patch.dict(assessment.CONFIG, changes):
+                with self.assertRaises(ValueError):
+                    assessment.validate_policy()
+
     def test_java_sql_concatenation_alone_gives_a_partial_indication(self):
         text = 'class R { void f(String u) { em.createQuery("SELECT a FROM t WHERE u = " + u); } }\n'
         _, result = self.invoke({"src/main/java/app/R.java": text})
         data = self.area(result, "data")
-        self.assertEqual((data["score"], data["partial"], data["independent_weaknesses"]), (80, True, 0))
+        self.assertEqual((data["score"], data["partial"], data["independent_weaknesses"]), (88, True, 0))
         self.assertEqual([(r["rules"], r["review"]) for r in data["breakdown"]], [(["JVM-SQL"], True)])
         self.assertIn("(review hint)", data["reason"])
         self.assertTrue(result["overall"]["partial"])
-        self.assertEqual(score.render(result), "80/100 (Good, partial)")
+        self.assertEqual(score.render(result), "88/100 (Good, partial)")
         details = score.render(result, details=True, style=Style(color=False, unicode=False, width=200))
-        self.assertIn("-20.5 points, review hint", details)
+        self.assertIn("-12.5 points, review hint", details)
         self.assertIn("Partial overall score, indicative only: 1 of 5 areas rated;", details)
         self.assertIn("review hints are unconfirmed", details)
 
     def test_review_driven_value_below_threshold_stays_partial(self):
-        _, result = self.invoke({"app.py": "eval(payload)\n" * 5})
+        # Independent unconfirmed weaknesses add up; repetition of one is bounded.
+        _, result = self.invoke({"app.py": (
+            "eval(payload)\nsubprocess.run(cmd, shell=True)\n"
+            "cursor.execute('SELECT ' + name)\npickle.loads(data)\n"
+        )})
         data = self.area(result, "data")
-        self.assertLess(data["score"], 60)
+        self.assertLess(data["score"], 70)
         self.assertTrue(data["partial"])
         self.assertTrue(result["overall"]["partial"])
 
     def test_confirmed_value_below_threshold_stays_conclusive(self):
         _, result = self.invoke({"app.py": "eval(input())\neval(payload)\n"})
         data = self.area(result, "data")
-        self.assertEqual(data["score"], 49)  # 59 confirmed, then the hint at 20.5 / 2
+        self.assertEqual(data["score"], 69)  # 75 capped at 69 confirmed, then the hint at 12.5 / 2
         self.assertFalse(data["partial"])
         self.assertNotIn("partial", result["overall"])
-        self.assertEqual(score.render(result), "49/100 (Very bad)")
+        self.assertEqual(score.render(result), "69/100 (Needs improvement)")
 
     def test_partial_reason_names_its_causes(self):
         def area(score_value, gaps=(), review=False, applicable=True):
@@ -282,8 +354,8 @@ app.websocket('/private-events', handler);
         }}
         _, result = self.invoke({"pod.json": json.dumps(pod), "app.py": "ast.literal_eval(value)\ncursor.execute('SELECT 1')\n"})
         self.assertEqual(self.area(result, "data")["rating"], "Very good")
-        self.assertEqual(self.area(result, "architecture")["rating"], "Bad")
-        self.assertEqual(result["overall"]["rating"], "Bad")
+        self.assertEqual(self.area(result, "architecture")["rating"], "Needs improvement")
+        self.assertEqual(result["overall"]["rating"], "Needs improvement")
         self.assertIn("Architecture", result["overall"]["reason"])
         pod["spec"]["containers"][0]["volumeMounts"] = []
         _, result = self.invoke({"pod.json": json.dumps(pod)})
@@ -318,13 +390,13 @@ app.websocket('/private-events', handler);
 
     def test_compact_output_and_details_keep_the_same_evidence_based_score(self):
         _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n"})
-        self.assertEqual(score.render(result), "59/100 (Bad)")
+        self.assertEqual(score.render(result), "69/100 (Needs improvement)")
         text = score.render(result, details=True)
         self.assertNotIn("partial", text)
         self.assertNotIn("(E)", text)
         self.assertEqual(sum(title in text for title in ("Architecture & isolation", "Identity & access", "Data & processing", "Dependencies & supply chain", "Deployment & operations", "AI & agents")), 6)
-        self.assertIn("59/100 (Bad)", text)
-        self.assertEqual(text.count("░"), 4)
+        self.assertIn("69/100 (Needs improvement)", text)
+        self.assertEqual(text.count("░"), 3)
 
     def test_compact_output_labels_partial_positive_evidence(self):
         for files, expected in (
@@ -341,7 +413,7 @@ app.websocket('/private-events', handler);
         self.assertEqual(details.count("PY-TLS ·"), 1)
         self.assertIn("(+19 more)", details)
         self.assertNotIn("Calculation:", details)
-        self.assertIn("0/100 (Very bad)", score.render(result))
+        self.assertIn("50/100 (Bad)", score.render(result))
 
     def test_detail_style_supports_color_plain_and_ascii_bars(self):
         _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n"})
@@ -349,7 +421,7 @@ app.websocket('/private-events', handler);
         plain = score.render(result, details=True, style=Style())
         self.assertNotIn("\x1b[", plain)
         ascii_text = score.render(result, details=True, style=Style(unicode=False))
-        self.assertIn("[######----]", ascii_text)
+        self.assertIn("[#######---]", ascii_text)
         self.assertNotIn("░", ascii_text)
         self.assertNotIn("—", ascii_text)
         with patch.dict(os.environ, {"TERM": "xterm", "NO_COLOR": "1"}):
@@ -375,8 +447,8 @@ app.websocket('/private-events', handler);
             status, result = self.invoke({"app.py": "requests.get(url, verify=False)\n"})
         self.assertEqual(status, 1)
         self.assertEqual(result["verdict"], "incomplete")
-        self.assertEqual(self.area(result, "deployment")["score"], 59)
-        self.assertEqual(score.render(result), "59/100 (Bad)")
+        self.assertEqual(self.area(result, "deployment")["score"], 69)
+        self.assertEqual(score.render(result), "69/100 (Needs improvement)")
         details = score.render(result, details=True)
         self.assertEqual(details.count("Assessment incomplete"), 1)
 
@@ -393,10 +465,10 @@ app.websocket('/private-events', handler);
                 status, result = self.invoke({"app.py": "requests.get(url, verify=False)\n", path: source})
                 self.assertEqual(status, 2)
                 self.assertNotEqual(result["verdict"], "incomplete")
-                self.assertEqual(self.area(result, "deployment")["score"], 59)
+                self.assertEqual(self.area(result, "deployment")["score"], 69)
                 self.assertNotIn("Required source processing did not complete",
                                  self.area(result, "deployment")["gaps"])
-                self.assertEqual(score.render(result), "59/100 (Bad)")
+                self.assertEqual(score.render(result), "69/100 (Needs improvement)")
                 details = score.render(result, details=True)
                 self.assertNotIn("Assessment incomplete", details)
                 self.assertIn(notice, " ".join(details.split()))
@@ -427,7 +499,7 @@ class SourceSelectionTests(Invocation, unittest.TestCase):
         with patch.object(score_sources, "MAX_FILES", 1):
             status, result = self.invoke(files)
         self.assertEqual(status, 2)
-        self.assertEqual(self.area(result, "deployment")["score"], 59)
+        self.assertEqual(self.area(result, "deployment")["score"], 69)
         self.assertEqual(result["coverage"]["selection_limits"], {})
 
     def test_sources_beyond_the_limits_stay_unread_and_are_reported(self):
@@ -439,7 +511,7 @@ class SourceSelectionTests(Invocation, unittest.TestCase):
                 status, result = self.invoke(files)
                 self.assertEqual(status, 2)
                 self.assertNotEqual(result["verdict"], "incomplete")
-                self.assertEqual(self.area(result, "deployment")["score"], 59)
+                self.assertEqual(self.area(result, "deployment")["score"], 69)
                 self.assertEqual(result["coverage"]["selection_limits"], {reason: 1})
                 self.assertIn({"file": "zz.py", "reason": reason}, result["exclusions"])
                 self.assertIn({"file": "tests/test_app.py", "reason": "test or example"},
@@ -465,12 +537,12 @@ class DetailPresentationTests(Invocation, unittest.TestCase):
                     self.assertIn("\x1b[33mAssessment incomplete", colored)
                     normalized = " ".join(plain.split())
                     for detail in ("1 file checked", "1 finding",
-                                   "PY-TLS", "app.py:1", "(-41.0 points)",
+                                   "PY-TLS", "app.py:1", "(-25.0 points)",
                                    "runtime protection remains unverified",
                                    "deductions accumulate; minimum score 0"):
                         self.assertIn(detail, normalized)
         self.assertEqual(before, json.dumps(result, sort_keys=True))
-        self.assertEqual(score.render(result), "59/100 (Bad)")
+        self.assertEqual(score.render(result), "69/100 (Needs improvement)")
 
     def test_unrated_headers_have_no_bar_and_rated_bars_keep_neutral_remainder(self):
         _, result = self.invoke({"app.py": "requests.get(url, verify=False)\n"})
@@ -746,7 +818,7 @@ resource "google_sql_database_instance" "db" {
                 if privileged:
                     self.assertIn("HIGH", details)
                     self.assertIn("explicitly privileged", details)
-                    self.assertEqual(self.area(result, "architecture")["score"], 59)
+                    self.assertEqual(self.area(result, "architecture")["score"], 69)
                 else:
                     self.assertIn("OK", details)
                     self.assertIn("restricts privilege escalation", details)

@@ -20,6 +20,7 @@ from score_reporting import (
     OUT_OF_SCOPE,
     SCOPE_REASONS,  # re-exported for callers of the source selection
     TESTS_OR_EXAMPLES,
+    THIRD_PARTY,
     origin,
     source_priority,
 )
@@ -396,6 +397,14 @@ def repository_scope(path):
         return OUT_OF_SCOPE
     if origin(path) in {"tests", "examples"}:
         return TESTS_OR_EXAMPLES
+    # Bundled copies of other projects are dependencies, not the application's
+    # own code; like vendor/ they would otherwise dominate the score.
+    parts = PurePosixPath(path).parts
+    if parts and (
+        parts[-1].lower().endswith((".min.js", ".min.mjs"))
+        or {part.lower() for part in parts[:-1]} & {"third_party", "third-party"}
+    ):
+        return THIRD_PARTY
     return None
 
 

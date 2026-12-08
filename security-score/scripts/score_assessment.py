@@ -55,8 +55,15 @@ def validate_policy():
     for owner, owned in CONFIG.get("location_owners", {}).items():
         if owner not in RULES or any(rule not in RULES for rule in owned):
             raise ValueError("Location owners must name catalog rules")
-    if CONFIG["caps"]["high"] >= bands[3][0] or CONFIG["caps"]["critical"] >= bands[4][0]:
+    if CONFIG["caps"]["high"] >= bands[2][0] or CONFIG["caps"]["critical"] >= bands[4][0]:
         raise ValueError("Serious weaknesses must limit the verdict")
+    if any(min(CONFIG["caps"][s], 100 - CONFIG["deductions"][s]) < bands[4][0] for s in SEVERITIES[1:]):
+        raise ValueError("A single non-critical weakness must not give the lowest rating")
+
+
+def unfavorable():
+    """Values below the "OK" band are unfavorable; confirmed ones are conclusive."""
+    return CONFIG["ratings"][2][0]
 
 
 def rating(value):
@@ -98,10 +105,25 @@ class Context:
                 for node in ast.walk(tree):
                     if isinstance(node, ast.Call):
                         calls[node.lineno].append(node)
-            self.cache[path] = (text.splitlines(), calls)
-        lines, calls = self.cache[path]
+            self.cache[path] = (text.splitlines(), calls, tree)
+        lines, calls, _ = self.cache[path]
         line = finding.get("line", 0)
         return (lines[line - 1] if 0 < line <= len(lines) else ""), calls.get(line, [])
+
+    def lines(self, finding):
+        self.at(finding)
+        return self.cache[finding["file"]][0]
+
+    def function(self, finding):
+        """Innermost Python function around the finding, if the file parsed."""
+        self.at(finding)
+        tree, line = self.cache[finding["file"]][2], finding.get("line", 0)
+        found = None
+        for node in ast.walk(tree) if tree is not None else ():
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.lineno <= line <= (node.end_lineno or node.lineno):
+                if found is None or node.lineno > found.lineno:
+                    found = node
+        return found
 
     def classify(self, finding):
         rule = finding["rule"]
@@ -112,6 +134,14 @@ class Context:
             return "review", "Wildcard credentialed CORS is a browser-blocked configuration, not reflected-origin credential access."
         if rule == "JS-COOKIE" and re.search(r"\.cookie\(\s*(['\"])theme\1\s*,\s*(['\"])(?:dark|light)\2", line):
             return "neutral", "Fixed presentation cookie; no session credential is established."
+        if rule == "PY-JWT" and any(unverified_peek(call) for call in calls):
+            return "review", "Claims decoded without a key, e.g. to choose an issuer; whether they are trusted needs review."
+        if rule == "GO-JWT" and re.search(r"\bParseUnverified\s*\(", line):
+            return "review", "Claims parsed without verification, e.g. to choose an issuer; whether they are trusted needs review."
+        if rule == "PASSWORD-HASH" and prehashes(self.function(finding)):
+            return "neutral", "The fast digest is a pre-hash; the same function applies a password KDF."
+        if rule in TLS_RULES and opt_in(self.lines(finding), finding.get("line", 0)):
+            return "review", "Verification is disabled only behind an explicit opt-in setting; who can enable it needs review."
         if rule not in CONFIG["candidate_rules"]:
             return "scored", "Explicit configuration or recognized control weakness."
         if rule in {"JVM-EXEC", "GO-EXEC"} and (finding["file"], finding.get("line", 0)) in self.commands:
@@ -129,8 +159,95 @@ class Context:
         return "review", "Input trust, effective controls or execution context needs verification."
 
 
+TLS_RULES = {"PY-TLS", "PY-TLS-CONTEXT", "JS-TLS", "GO-TLS", "JVM-TLS"}
+KDF_NAME = re.compile(r"(?i)pbkdf2|bcrypt|scrypt|argon2")
+# Setting names that make insecure transport an explicit choice, e.g. ignoreTLSErrors.
+OPT_IN = re.compile(
+    r"(?i)insecure|unsafe|ignore\w*(?:tls|ssl|cert)|skip\w*verif|no\w*verif"
+    r"|disable\w*(?:tls|ssl|cert|verif)|(?:tls|ssl|cert)\w*(?:skip|ignore)"
+)
+
+FUNCTION_START = re.compile(r"(?:def|async\s+def|func|function|class)\b")
+METHOD_HEADER = re.compile(r"\)\s*(?:throws\s+[\w.,\s]+)?\{\s*$")  # e.g. Java/Kotlin/JS methods
+CONTROL = re.compile(r"(?:if|for|while|switch|catch|try|\})\b")
+
+
+def unverified_peek(call):
+    """jwt.decode(token, options={"verify_signature": False}) without a key only
+    reads claims; a key with disabled verification, or an allowed "none"
+    algorithm, stays a confirmed weakness."""
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    keywords = {kw.arg: kw.value for kw in call.keywords}
+    if name != "decode" or len(call.args) > 1 or None in keywords or keywords.keys() & {"key", "algorithms"}:
+        return False
+    disabled = lambda value: isinstance(value, ast.Constant) and value.value is False
+    options = keywords.get("options")
+    return disabled(keywords.get("verify")) or isinstance(options, ast.Dict) and any(
+        isinstance(key, ast.Constant) and key.value == "verify_signature" and disabled(value)
+        for key, value in zip(options.keys, options.values)
+    )
+
+
+def prehashes(function):
+    """A password KDF called in the same function consumes the fast digest."""
+    if function is None:
+        return False
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+            if KDF_NAME.search(name or ""):
+                return True
+    return False
+
+
+def opt_in(lines, number, levels=3):
+    """The finding sits in an `if` block whose condition names an insecure option.
+
+    Brace languages use the enclosing `{` blocks, Python its indentation; up to
+    `levels` enclosing blocks are inspected, stopping at a function.
+    """
+    if not 0 < number <= len(lines):
+        return False
+    current = lines[number - 1]
+    indent = len(current) - len(current.lstrip())
+    depth = 0
+    for index in range(number - 2, max(-1, number - 80), -1):
+        line = lines[index]
+        stripped = line.strip()
+        if not stripped:
+            continue
+        python = stripped.endswith(":") and "{" not in stripped
+        if python:
+            own = len(line) - len(line.lstrip())
+            if own >= indent:
+                continue
+            indent = own
+            opener = True
+        else:
+            depth += line.count("}") - line.count("{")
+            opener = depth < 0
+            if opener:
+                depth = 0
+        if not opener:
+            continue
+        if re.match(r"(?:if|elif|else\s+if)\b|\}\s*else\s+if\b", stripped):
+            return bool(OPT_IN.search(stripped))
+        if FUNCTION_START.match(stripped) or (
+            METHOD_HEADER.search(stripped) and not CONTROL.match(stripped)
+        ):
+            return False  # opt-in settings are looked for inside one function
+        levels -= 1
+        if not levels:
+            return False
+    return False
+
+
 def deductions(issues):
-    """Same criterion: full deduction, then 1/2, 1/3, ...; no three-hit cutoff.
+    """Same criterion: full deduction, then 1/2, 1/4, ...; bounded at twice the
+    first, so repetition of one pattern in a large repository cannot alone
+    exhaust an area; different criteria still add up.
 
     Review hints deduct the configured share of their severity and impose no
     severity cap: they indicate, but do not establish, a weakness.
@@ -148,9 +265,10 @@ def deductions(issues):
                 points *= weight
             else:
                 cap = min(cap, CONFIG["caps"][entry["severity"]])
-            total += points / index
+            divisor = 2 ** (index - 1)
+            total += points / divisor
             shown = int(points) if points.denominator == 1 else round(float(points), 3)
-            rows.append({**entry, "points": shown, "divisor": index, "deduction": round(float(points / index), 3)})
+            rows.append({**entry, "points": shown, "divisor": divisor, "deduction": round(float(points / divisor), 3)})
     # Round once, half upwards, using exact rational arithmetic.
     value = max(Fraction(0), min(Fraction(cap), 100 - total))
     rounded = (2 * value.numerator + value.denominator) // (2 * value.denominator)
@@ -359,7 +477,7 @@ def assess(result, files, budget):
             "coverage": "limited" if gaps[name] else "assessed static criteria",
             # Confirmed findings below the threshold are conclusive; any other value
             # with gaps is indicative, as unconfirmed evidence could move it.
-            "partial": assessable and bool(gaps[name]) and confirmed_value >= CONFIG["ratings"][3][0],
+            "partial": assessable and bool(gaps[name]) and confirmed_value >= unfavorable(),
             "controls": sorted(observed[name]), "gaps": sorted(gaps[name]),
             "breakdown": breakdown, "severity_cap": cap, "independent_weaknesses": len(entries),
             "limitations": list(domain.get("limitations", [])),
@@ -371,7 +489,7 @@ def assess(result, files, budget):
         # complete basis or when confirmed findings alone put it below the threshold.
         worst = min(assessed, key=lambda s: s["score"])
         overall = {"rating": worst["rating"], "reason": f"{worst['title']}: {worst['reason']}"}
-        if worst["partial"] or (worst["score"] >= CONFIG["ratings"][3][0] and not complete_basis):
+        if worst["partial"] or (worst["score"] >= unfavorable() and not complete_basis):
             overall["partial"] = True
             overall["reason"] = f"{overall['reason'].rstrip('.')} ({'; '.join(partial_causes(subscores))})."
     else:

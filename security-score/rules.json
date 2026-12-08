@@ -3927,7 +3927,7 @@
       ]
     }
   ],
-  "rule_version": 17,
+  "rule_version": 19,
   "change_relevance": {
     "version": 8,
     "documentation_extensions": [
@@ -4301,16 +4301,16 @@
     ]
   },
   "subscore_policy": {
-    "version": 6,
+    "version": 8,
     "deductions": {
-      "critical": 61,
-      "high": 41,
-      "medium": 12,
-      "low": 3
+      "critical": 50,
+      "high": 25,
+      "medium": 8,
+      "low": 2
     },
     "caps": {
-      "critical": 39,
-      "high": 59,
+      "critical": 49,
+      "high": 69,
       "medium": 100,
       "low": 100
     },
@@ -4429,6 +4429,12 @@
       }
     ],
     "families": {
+      "IAC-ACTION": "mutable-reference",
+      "IAC-IMAGE": "mutable-reference",
+      "IAC-ADD-URL": "mutable-reference",
+      "CI-GITLAB-IMAGE": "mutable-reference",
+      "CI-GITLAB-INCLUDE": "mutable-reference",
+      "TF-MODULE-PIN": "mutable-reference",
       "AI-OUTPUT-EXEC": "model-output-execution",
       "AI-OUTPUT-HTML": "model-output-encoding",
       "AI-OUTPUT-PARSE": "model-output-validation",

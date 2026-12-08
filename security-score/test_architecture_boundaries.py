@@ -125,7 +125,7 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
         status, result = self.invoke({"app.ts": source})
         self.assertEqual(status, 2)
         architecture = self.area(result, "architecture")
-        self.assertEqual(architecture["score"], 59)
+        self.assertEqual(architecture["score"], 69)
         self.assertEqual(architecture["independent_weaknesses"], 1)
         self.assertEqual(set(architecture["breakdown"][0]["rules"]), {"JS-SQL", "DESIGN-DATA-BOUNDARY"})
         self.assertEqual(sum(len(row["breakdown"]) for row in result["subscores"]), 1)
@@ -140,7 +140,7 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
     def test_repeated_independent_flows_and_complete_positive_controls(self):
         source = PRELUDE + "function handler(req: Request) {\n" + "db.query(`SELECT ${req.body.id}`)\n" * 2 + "}"
         _, result = self.invoke({"app.ts": source})
-        self.assertEqual(self.area(result, "architecture")["score"], 39)
+        self.assertEqual(self.area(result, "architecture")["score"], 63)
         pod = {"apiVersion": "v1", "kind": "Pod", "spec": {"containers": [{"securityContext": {
             "privileged": False, "allowPrivilegeEscalation": False, "runAsNonRoot": True,
             "capabilities": {"drop": ["ALL"]},
@@ -170,7 +170,7 @@ class ArchitectureBoundaryTests(Invocation, unittest.TestCase):
         context = {"privileged": False, "allowPrivilegeEscalation": False, "runAsNonRoot": True,
                    "capabilities": {"drop": ["ALL"]}}
         for spec, expected in (
-            ({"hostNetwork": True, "containers": [{"securityContext": context}]}, 59),
+            ({"hostNetwork": True, "containers": [{"securityContext": context}]}, 69),
             ({"volumes": [{"name": "host", "hostPath": {"path": "/etc"}}],
               "containers": [{"securityContext": context, "volumeMounts": [{"name": "host", "mountPath": "/config"}]}]}, None),
         ):
@@ -256,11 +256,11 @@ class JvmGoBoundaryTests(Invocation, unittest.TestCase):
         _, result = self.invoke({JAVA: spring(body)})
         architecture, data = self.area(result, "architecture"), self.area(result, "data")
         self.assertEqual([row["rules"] for row in architecture["breakdown"]], [["DESIGN-DATA-BOUNDARY", "JVM-SQL"]])
-        self.assertEqual((architecture["score"], architecture["partial"]), (59, False))
+        self.assertEqual((architecture["score"], architecture["partial"]), (69, False))
         self.assertEqual([(row["rules"], row.get("review")) for row in data["breakdown"]], [(["JVM-EXEC"], None)])
-        self.assertEqual((data["score"], data["partial"]), (59, False))
+        self.assertEqual((data["score"], data["partial"]), (69, False))
         self.assertEqual(result["review_hints"], [])
-        self.assertEqual(score.render(result), "59/100 (Bad)")
+        self.assertEqual(score.render(result), "69/100 (Needs improvement)")
 
     def test_unresolved_flow_keeps_the_review_hint(self):
         body = '    return jdbc.query("SELECT * FROM t WHERE id = " + clean(id), mapper);'

@@ -127,6 +127,14 @@ IMPORT_LINE = re.compile(r"\s*import\b")
 NON_SPACE = re.compile(r"\S")
 
 
+# Start of a Go/Kotlin function or a Java/Kotlin method with a modifier; methods
+# without one fall back to an earlier boundary, which only widens the scope.
+# Possessive quantifiers keep crafted modifier runs linear.
+FUNCTION_HEADER = re.compile(
+    r"(?m)^[ \t]*+(?:func\b|fun\b|(?:(?:public|private|protected|internal|static|final"
+    r"|override|suspend|open|abstract|synchronized)[ \t]++)++"
+    r"[\w<>\[\],.?]++(?:[ \t]++[\w<>\[\],.?]++)*+[ \t]*+\()"
+)
 ASSIGNMENT = re.compile(  # overlapping, like one search per name
     r"(?=(?<![\w.])([A-Za-z_]\w*)\s*(?::\s*[\w<>?,. \[\]]+?)?\s*(\+?=|:=)(?!=))"
 )
@@ -144,7 +152,7 @@ class Source:
         self.breaks = [match.start() for match in re.finditer("\n", code)]
         self.closings = None
         self.criteria = None
-        self.assigned = self.appended = None
+        self.assigned = self.appended = self.headers = None
         self.resolved = {}
         self.work = WORK_PER_CHARACTER * len(code) + WORK_MINIMUM
         self.exhausted = False
@@ -301,16 +309,29 @@ class Source:
         if depth < 2:
             name = re.fullmatch(r"([A-Za-z_]\w*)(?:\s*\.\s*(?:toString|String)\s*\(\s*\))?", piece)
             if name:
-                return self.resolve(name[1], depth + 1)
+                return self.resolve(name[1], depth + 1, before=start)
             kinds = {self.expression(*span, depth=depth + 1) for span in self.parts(start, end)}
             if "constructed" in kinds:
                 return "constructed"
         return "unknown"
 
-    def resolve(self, name, depth=1):
-        """Classify every assignment or builder append to a name in this file."""
-        if (name, depth) in self.resolved:
-            return self.resolved[name, depth]
+    def resolve(self, name, depth=1, before=None):
+        """Classify every assignment or builder append to a name in this file.
+
+        With `before`, only those in the function around that position count, so
+        a reused local name such as `query` built in one function does not taint
+        a literal one in another.
+        """
+        if self.headers is None:
+            self.headers = [m.start() for m in FUNCTION_HEADER.finditer(self.code)]
+        start_at, end_at = 0, len(self.code)
+        if before is not None:
+            index = bisect_right(self.headers, before)
+            start_at = self.headers[index - 1] if index else 0
+            end_at = self.headers[index] if index < len(self.headers) else end_at
+        key = (name, depth, start_at)
+        if key in self.resolved:
+            return self.resolved[key]
         if self.assigned is None:
             # One index per file; a search per name made crafted files quadratic.
             self.assigned, self.appended = {}, {}
@@ -319,13 +340,16 @@ class Source:
             for match in APPEND.finditer(self.code):
                 self.appended.setdefault(match[1], []).append(match.end() - 1)
         kinds = set()
-        for start in self.assigned.get(name, []):
+        def scoped(position):
+            return start_at <= position < end_at
+
+        for start in filter(scoped, self.assigned.get(name, [])):
             if self.exhausted:
                 break
             end = self.statement_end(start)
             if self.afford(end - start):
                 kinds.add(self.expression(start, end, depth))
-        for opening in self.appended.get(name, []):
+        for opening in filter(scoped, self.appended.get(name, [])):
             for span in (self.arguments(opening) or [])[:1]:
                 # Appending anything but a literal mixes data into the built text.
                 kinds.add("literal" if self.expression(*span, depth=depth) == "literal" else "constructed")
@@ -337,7 +361,7 @@ class Source:
             kind = "literal"
         else:
             kind = "unknown"
-        self.resolved[name, depth] = kind
+        self.resolved[key] = kind
         return kind
 
 

@@ -92,7 +92,7 @@ Deployment targets come from file names, Terraform providers, CI steps and Kuber
 
 PASSWORD-HASH follows a password-named value into a hash call on the same line or through a helper function in the same file. MD5 and SHA-1 are findings; bcrypt, Argon2, scrypt, PBKDF2 and framework password hashers are positive evidence. A helper in another file is not resolved, so Juice Shop's `security.hash` stays unrecognized, and a declared package alone proves nothing: the profile's mechanism line can name bcrypt while the hash line reports MD5.
 
-Secret checks never output a value. SECRET-TOKEN reads supported sources for AWS, GitHub, GitLab, Slack, npm, Stripe and Anthropic formats and for PEM private keys with key material; generic strings are not assessed, and documentation samples and repeated placeholder characters do not match. SECRET-FILE and TF-STATE use the file list only. Files such as `.env`, `*.pem` and `*.key` stay on the sensitive list and are neither read nor downloaded, so whether one holds a live secret is not established. `.npmrc` is on that list as well and has no rule. Git-ignored files are not listed for a local Git checkout; a directory without Git has no such filter.
+Secret checks never output a value. SECRET-TOKEN reads supported sources for AWS, GitHub, GitLab, Slack, npm, Stripe and Anthropic formats and for PEM private keys with key material; generic strings are not assessed, and documentation samples, values introduced on their line as an example (`Example:`, `e.g.`) and repeated placeholder characters do not match. Secret-scanner allowlists (`.secretlintrc*`, `.gitleaks.toml`, `.gitleaksignore`, `.secrets.baseline`, `.trufflehogignore`) list known values on purpose and are not checked. SECRET-FILE and TF-STATE use the file list only. Files such as `.env`, `*.pem` and `*.key` stay on the sensitive list and are neither read nor downloaded, so whether one holds a live secret is not established. `.npmrc` is on that list as well and has no rule. Git-ignored files are not listed for a local Git checkout; a directory without Git has no such filter.
 
 Terraform checks read `.tf` files line by line within brace-delimited blocks of up to 200 lines. They recognize SSH or RDP open to any source in AWS, Azure and GCP firewall declarations, public storage ACLs and databases, wildcard IAM statements, and external modules without a fixed version. Whether a resource is deployed is not established. This is a narrow set, not a policy catalog.
 
@@ -214,7 +214,7 @@ The default total time budget is 60 seconds; `--timeout` accepts 0.1–120 secon
 | Observations per side | 5,000 |
 | Retained relevance signals | 1,000 |
 
-Remote scans list files at the resolved commit and fetch only supported, non-excluded sources; no repository archive is downloaded or expanded. Requests reuse checked HTTPS connections within each worker. Public GitHub sources use `raw.githubusercontent.com` without API credentials; authenticated GitHub sources use the REST API; GitLab sources are read through GraphQL in batches of 50 files, each verified against its listed Git object ID, with single REST reads for unverified files. Source selection and scanning prioritize package manifests, lockfiles and Dockerfiles, then application sources and build configuration, followed by assets. Repository scores leave tests and examples (such as `tests/`, `*.test.js`, `_test.go`, `examples/`, `fixtures/`) unread, as they do not run in production; changes still read them. When a repository has more sources than the file or byte limit allows, the lowest-priority ones stay unread instead of the scan failing: the result reports them under `coverage.selection_limits` and keeps the score indicative. Only paths count toward the listing limits, so images, documentation and other unread files never prevent a score.
+Remote scans list files at the resolved commit and fetch only supported, non-excluded sources; no repository archive is downloaded or expanded. Requests reuse checked HTTPS connections within each worker. Public GitHub sources use `raw.githubusercontent.com` without API credentials; authenticated GitHub sources use the REST API; GitLab sources are read through GraphQL in batches of 50 files, each verified against its listed Git object ID, with single REST reads for unverified files. Source selection and scanning prioritize package manifests, lockfiles and Dockerfiles, then application sources and build configuration, followed by assets. Repository scores leave tests and examples (such as `tests/`, `test-*/`, `e2e/`, `*.test.js`, `_test.go`, `examples/`, `fixtures/`) and bundled third-party code (`*.min.js`, `third_party/`) unread, as they do not run in production or are not the repository's own code; changes still read them. When a repository has more sources than the file or byte limit allows, the lowest-priority ones stay unread instead of the scan failing: the result reports them under `coverage.selection_limits` and keeps the score indicative. Only paths count toward the listing limits, so images, documentation and other unread files never prevent a score.
 
 Remote entry-count and source-byte limits retain a bounded sample. A truncated tree or GitLab pagination stopped by the time/entry limit is recorded as incomplete coverage. Download timeouts and individual request failures retain other successful sources, including requests completed while workers settle at the selection deadline. Metadata size/format errors, unsafe paths, invalid object IDs and source size mismatches still fail without a result. These changes do not raise the file, byte, request-concurrency or metadata bounds. Authenticated API requests may also hit host rate limits. `coverage.files_downloaded`, `coverage.files_checked` and `coverage.selection_limits` identify the available sample; checked files are those with at least one rule outcome. Sampling under a time limit depends on network performance, so incomplete indices are not reproducible whole-repository assessments.
 
@@ -278,3 +278,25 @@ repositories get an applicable AI & agents area. Repository scores now leave
 tests and examples unread and score large repositories from a prioritized
 sample instead of failing at the file or byte limit; findings that only tests
 or examples contained no longer count.
+
+Subscore policy version 7 and rule version 18 recalibrate the area subscores so
+that the score indicates repository security instead of punishing size. Points
+are low 2, medium 8, high 25 and critical 50; high caps an area at 69 and
+critical at 49, so one finding of high severity or lower never gives Very bad on
+its own. Within one criterion, further locations deduct 1/2, 1/4, … of the
+first, so repetition is bounded at twice one occurrence. Unpinned Action,
+image, `ADD`, GitLab CI and Terraform module references share one
+`mutable-reference` criterion. Repository scores also leave minified bundles
+(`*.min.js`) and `third_party/`/`third-party/` directories unread, treat
+directories such as `test-environments/`, `testhelpers/` and `e2e/` as tests,
+and SECRET-TOKEN skips secret-scanner allowlists such as `.secretlintrc*` and
+`.gitleaks.toml`. Values are higher than in version 6, most for large
+repositories; they are not comparable with earlier versions.
+
+Subscore policy version 8 and rule version 19 reduce false positives. Unverified
+JWT claim reads without a key and disabled certificate verification behind an
+explicit insecure option become review hints, and a fast password digest fed to
+a KDF in the same Python function no longer deducts. SECRET-TOKEN ignores values
+introduced on their line as a sample (`Example:`, `e.g.`). Go, Java and Kotlin SQL
+checks resolve a query variable only within its function, so a name reused across
+functions no longer turns literal queries into constructed ones.
