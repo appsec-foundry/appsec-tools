@@ -12,8 +12,9 @@ Tests pin the exact behavior.
 
 - **REQ-02 — Repositories and changes.** Scan local checkouts and HTTPS repository
   URLs on GitHub.com, GitLab.com, and explicitly selected self-managed GitLab
-  instances, including repository-host security settings. Authenticate private
-  GitLab reads through explicit or automatic token environment variable selection.
+  instances and GitHub Enterprise Server, including repository-host security
+  settings. Authenticate private reads through explicit or automatic token
+  environment variable selection.
   Analyze changes (staged, unstaged, commits, revision ranges, patches) and
   state the compared versions. Checks cover data access, frontend output, CSP and
   other browser security headers, token verification, password hashing, session and
@@ -167,3 +168,15 @@ Tests pin the exact behavior.
   security of what the repository itself runs. Limits bound the sources read,
   not the files listed: when a repository exceeds them, the highest-priority
   sources are scored and the unread rest is reported, instead of no score.
+
+- **REQ-33 — Self-managed host platform.** A self-managed host is read through
+  the GitLab API unless `--platform github` selects GitHub Enterprise Server, so
+  existing GitLab invocations keep working. A URL must name a single repository;
+  a GitHub organization path is rejected before any request, and a 404 explains
+  that group URLs and an unselected platform are possible causes.
+
+- **REQ-34 — Machine-readable failures.** A run that stops without a result
+  exits with 3 when retrying later may succeed (network, host error, rate limit)
+  and 1 otherwise, so schedulers can tell retries from configuration errors.
+  With `--json` or `--yaml` it prints only an error object with category,
+  retry flag and message, never a partial score.

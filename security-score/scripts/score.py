@@ -59,6 +59,7 @@ from score_sources import (
     Budget,
     SourceError,
     command,
+    error_category,
     excluded,
     fingerprint,
     repository_paths,
@@ -168,6 +169,11 @@ def parser():
         help="Local source directory or HTTPS GitHub/GitLab URL; defaults to the current directory",
     )
     result.add_argument("--repo", help="Alternative local repository selection")
+    result.add_argument(
+        "--platform",
+        choices=("github", "gitlab"),
+        help="API of a self-managed host: github for GitHub Enterprise Server, gitlab (default) for GitLab; URL requests only",
+    )
     scoring = result.add_mutually_exclusive_group()
     scoring.add_argument(
         "--score", action="store_true",
@@ -532,7 +538,9 @@ def analyzer_score(options, budget):
     if is_url:
         host, project = repository_url(options.repo)
         if host not in {"github.com", "gitlab.com"}:
-            raise SourceError("Self-managed GitLab URLs require the internal engine.")
+            raise SourceError(
+                "Self-managed GitLab and GitHub Enterprise URLs require the internal engine."
+            )
         root = None
         target = "https://" + host + "/" + project + ".git"
     else:
@@ -1049,6 +1057,8 @@ def execute(argv):
         arguments.error("--timeout must be between 0.1 and 120 seconds.")
     if options.head and not options.base:
         arguments.error("--head requires --base.")
+    if options.platform and "://" not in options.repo:
+        arguments.error("--platform requires an explicitly selected Git URL.")
     if options.score and (
         options.engine != "internal" or options.patch or options.base or options.commit
         or options.staged or options.unstaged or options.worktree or options.pr or options.mr
@@ -1169,8 +1179,8 @@ def execute(argv):
         )
         return 130
     except SourceError as error:
-        print(str(error), file=sys.stderr)
-        return 1
+        category, retryable = error_category(error)
+        return failure(options, category, retryable, str(error))
     except BrokenPipeError:
         return 1
     except (
@@ -1184,11 +1194,25 @@ def execute(argv):
         OverflowError,
         RuntimeError,
     ):
-        print(
+        return failure(
+            options,
+            "error",
+            False,
             "Security score could not complete. Check the selected sources and runtime installation.",
-            file=sys.stderr,
         )
-        return 1
+
+
+def failure(options, category, retryable, message):
+    """Report an aborted run; exit 3 marks failures that a later retry may resolve."""
+    if options.json or options.yaml:
+        document = {"error": {"category": category, "retryable": retryable, "message": message}}
+        print(
+            json.dumps(document, indent=2, ensure_ascii=True)
+            if options.json
+            else yaml_text(document)
+        )
+    print(message, file=sys.stderr)
+    return 3 if retryable else 1
 
 
 if __name__ == "__main__":

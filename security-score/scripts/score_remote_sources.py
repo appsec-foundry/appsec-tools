@@ -37,6 +37,17 @@ GRAPHQL_BLOBS = (
 )
 
 
+def default_platform(host):
+    return "github" if host == "github.com" else "gitlab"
+
+
+def api_root(host, platform):
+    """REST API root of the selected host; GitHub Enterprise Server serves /api/v3."""
+    if platform == "github":
+        return "https://api.github.com" if host == "github.com" else f"https://{host}/api/v3"
+    return f"https://{host}/api/v4"
+
+
 def read_json(read, url, budget, expected=dict, *, limit=MAX_INDEX):
     budget.check()
     if limit <= 0:
@@ -57,12 +68,13 @@ def read_json(read, url, budget, expected=dict, *, limit=MAX_INDEX):
     return value, len(raw)
 
 
-def tree_entries(host, project, revision, budget, read, *, exclusions=None):
+def tree_entries(host, project, revision, budget, read, *, exclusions=None, platform=None):
     exclusions = [] if exclusions is None else exclusions
-    if host == "github.com":
+    platform = platform or default_platform(host)
+    if platform == "github":
         tree, _ = read_json(
             read,
-            f"https://api.github.com/repos/{project}/git/trees/{revision}?recursive=1",
+            f"{api_root(host, platform)}/repos/{project}/git/trees/{revision}?recursive=1",
             budget,
         )
         if type(tree.get("truncated")) is not bool or not isinstance(
@@ -174,12 +186,15 @@ def graphql_blobs(host, project, revision, entries, read):
 
 
 def select_files(
-    host, project, revision, budget, read, *, authenticated=False, graphql=False
+    host, project, revision, budget, read, *, authenticated=False, graphql=False,
+    platform=None,
 ):
+    platform = platform or default_platform(host)
     selected, exclusions, paths = [], [], set()
     # Pagination must leave time to download sources from the retained pages.
     entries = tree_entries(
-        host, project, revision, budget.portion(0.25), read, exclusions=exclusions
+        host, project, revision, budget.portion(0.25), read, exclusions=exclusions,
+        platform=platform,
     )
     for entry in entries:
         if not isinstance(entry, dict):
@@ -211,13 +226,13 @@ def select_files(
         if reason:
             exclusions.append({"file": path, "reason": reason})
             continue
-        oid = entry.get("sha") if host == "github.com" else entry.get("id")
+        oid = entry.get("sha") if platform == "github" else entry.get("id")
         if not isinstance(oid, str) or not re.fullmatch(
             r"[0-9a-f]{40}(?:[0-9a-f]{24})?", oid
         ):
             raise SourceError("Repository file listing contains an invalid object ID.")
         size = entry.get("size")
-        if (host == "github.com" or size is not None) and (
+        if (platform == "github" or size is not None) and (
             type(size) is not int or size < 0
         ):
             raise SourceError("Repository file listing contains an invalid file size.")
@@ -270,8 +285,8 @@ def select_files(
             return received(path, mode, size, data)
         if host == "github.com" and not authenticated:
             url = f"https://raw.githubusercontent.com/{project}/{revision}/{quote(path, safe='/')}"
-        elif host == "github.com":
-            url = f"https://api.github.com/repos/{project}/git/blobs/{oid}"
+        elif platform == "github":
+            url = f"{api_root(host, platform)}/repos/{project}/git/blobs/{oid}"
         else:
             url = f"https://{host}/api/v4/projects/{quote(project, safe='')}/repository/blobs/{oid}/raw"
         try:

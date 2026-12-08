@@ -20,7 +20,7 @@ from urllib.request import getproxies_environment, proxy_bypass_environment
 
 from score_core import RULES
 from score_sources import RateLimited, RemoteError, SourceError
-from score_remote_sources import select_files
+from score_remote_sources import api_root, default_platform, select_files
 
 
 HOSTS = {
@@ -144,6 +144,34 @@ def repository_url(value):
     return parsed.netloc, "/".join(parts)
 
 
+def remote_target(value, platform=None):
+    """Host, project path and API family; self-managed hosts default to GitLab."""
+    host, project = repository_url(value)
+    known = {"github.com": "github", "gitlab.com": "gitlab"}.get(host)
+    if known and platform and platform != known:
+        raise SourceError(f"--platform {platform} does not match {host}; omit --platform for it.")
+    platform = known or platform or "gitlab"
+    if platform == "github" and project.count("/") != 1:
+        raise SourceError(
+            "Unsupported repository URL path: a GitHub repository URL names exactly owner/repository."
+        )
+    return host, project, platform
+
+
+def api_destination(host, platform):
+    """Base API URL, token authority and pinned self-managed destination of a host."""
+    if platform == "github":
+        base = api_root(host, platform) + "/repos/"
+    else:
+        base = api_root(host, platform) + "/projects/"
+    authority = "api.github.com" if host == "github.com" else host
+    if host in {"github.com", "gitlab.com"}:
+        destination = {}
+    else:
+        destination = {f"{platform}_host": host}
+    return base, authority, destination
+
+
 def public_addresses(host, budget, *, port=443, allow_private=False, allow_loopback=False):
     complete = threading.Event()
     result = []
@@ -159,8 +187,9 @@ def public_addresses(host, budget, *, port=443, allow_private=False, allow_loopb
     threading.Thread(target=lookup, daemon=True).start()
     if not complete.wait(timeout=min(5, budget.remaining())) or not result:
         budget.check()
-        raise SourceError(
-            "Cannot resolve the selected Git host within the time limit."
+        raise RemoteError(
+            "Cannot resolve the selected Git host within the time limit; check the host name and network access.",
+            0,
         )
     for row in result:
         address = ipaddress.ip_address(row[4][0])
@@ -281,7 +310,7 @@ def rate_limited(status, headers):
     )
 
 
-def rate_limit_error(host, status, headers, authenticated):
+def rate_limit_error(host, status, headers, authenticated, *, github=False):
     delay = header_number(headers, "Retry-After")
     reset = header_number(headers, "X-RateLimit-Reset") or header_number(
         headers, "RateLimit-Reset"
@@ -300,7 +329,7 @@ def rate_limit_error(host, status, headers, authenticated):
     )
     name = (
         "GitHub"
-        if host in {"api.github.com", "raw.githubusercontent.com"}
+        if github or host in {"api.github.com", "raw.githubusercontent.com"}
         else "GitLab"
     )
     return RateLimited(
@@ -320,6 +349,7 @@ def get(
     accept="application/json",
     connections=None,
     gitlab_host=None,
+    github_host=None,
     body=None,
     seconds=5,
 ):
@@ -329,7 +359,12 @@ def get(
     """
     parsed = urlsplit(url)
     host = parsed.hostname
-    selected_gitlab = gitlab_host is not None and parsed.netloc == gitlab_host
+    if gitlab_host is not None and github_host is not None:
+        raise SourceError("Rejected repository metadata or source destination.")
+    pinned = gitlab_host if gitlab_host is not None else github_host
+    selected = pinned is not None and parsed.netloc == pinned
+    selected_gitlab = selected and gitlab_host is not None
+    selected_github = selected and github_host is not None
     graphql = body is not None
     if graphql and (
         parsed.path != "/api/graphql"
@@ -340,15 +375,17 @@ def get(
         raise SourceError("Rejected GitLab GraphQL destination.")
     if (
         parsed.scheme != "https"
-        or (gitlab_host is not None and not selected_gitlab)
-        or not (selected_gitlab or (host in HOSTS and parsed.netloc == host))
+        or (pinned is not None and not selected)
+        or not (selected or (host in HOSTS and parsed.netloc == host))
         or parsed.fragment
         or any(ord(char) < 33 or ord(char) > 126 for char in url)
     ):
         raise SourceError("Rejected repository metadata or source destination.")
-    if selected_gitlab:
-        host, port = gitlab_destination(gitlab_host)
-        if not graphql and not parsed.path.startswith("/api/v4/projects/"):
+    if selected:
+        host, port = gitlab_destination(pinned)
+        if selected_github and not parsed.path.startswith("/api/v3/repos/"):
+            raise SourceError("Rejected GitHub Enterprise API destination.")
+        if selected_gitlab and not graphql and not parsed.path.startswith("/api/v4/projects/"):
             raise SourceError("Rejected GitLab API destination.")
     else:
         port = 443
@@ -363,7 +400,7 @@ def get(
         if connection is None or connection.sock is None:
             addresses = (
                 public_addresses(host, budget, port=port, allow_private=True)
-                if selected_gitlab
+                if selected
                 else public_addresses(host, budget)
             )
             if connection is not None:
@@ -403,8 +440,9 @@ def get(
             else:
                 budget.check()
                 if proxy:
-                    raise SourceError(
-                        "Cannot connect through the configured HTTP proxy; no direct connection was attempted."
+                    raise RemoteError(
+                        "Cannot connect through the configured HTTP proxy; no direct connection was attempted.",
+                        0,
                     )
                 return None, 0
         connection.sock.settimeout(min(5, budget.remaining()))
@@ -444,6 +482,7 @@ def get(
                     response.status,
                     response.getheader,
                     bool(token and authority == token_host),
+                    github=selected_github,
                 )
             return None, response.status
         length = response.getheader("Content-Length")
@@ -508,9 +547,9 @@ def get(
 class SourceReader:
     """Reuse each worker's checked TLS connections for one bounded selection."""
 
-    def __init__(self, budget, token, token_host, *, gitlab_host=None):
+    def __init__(self, budget, token, token_host, **destination):
         self.budget, self.token, self.token_host = budget, token, token_host
-        self.destination = {"gitlab_host": gitlab_host} if gitlab_host else {}
+        self.destination = destination
         self.local = threading.local()
         self.caches = []
         self.lock = threading.Lock()
@@ -563,11 +602,10 @@ def source_error(status, subject, token=None):
 
 
 def json_get(
-    url, budget, token, token_host, expected=dict, *, required=False, gitlab_host=None
+    url, budget, token, token_host, expected=dict, *, required=False, **destination
 ):
     try:
         request_budget = budget if required else budget.portion(0.1)
-        destination = {"gitlab_host": gitlab_host} if gitlab_host else {}
         data, status = credential_get(
             url, request_budget, token=token, token_host=token_host, **destination
         )
@@ -659,14 +697,15 @@ def gitlab_reviews(api, branch, protected, budget, token, *, host="gitlab.com"):
     )
 
 
-def github_branch_rules(api, branch, budget, token):
+def github_branch_rules(api, branch, budget, token, authority="api.github.com", **destination):
     """Ruleset rules of a branch; unlike /protection this needs no admin rights."""
     rules, _ = json_get(
         api + "/rules/branches/" + quote(branch, safe="") + "?per_page=100",
         budget,
         token,
-        "api.github.com",
+        authority,
         expected=list,
+        **destination,
     )
     found = {}
     for rule in rules if isinstance(rules, list) else []:
@@ -678,12 +717,14 @@ def github_branch_rules(api, branch, budget, token):
     return found
 
 
-def host_settings(host, project, budget, token=None, *, require_source=False):
+def host_settings(host, project, budget, token=None, *, require_source=False, platform=None):
     """Read only named fields; missing fields and 401/403/404 remain unknown."""
-    if host == "github.com":
-        api = "https://api.github.com/repos/" + project
+    platform = platform or default_platform(host)
+    base, authority, destination = api_destination(host, platform)
+    if platform == "github":
+        api = base + project
         document, error = json_get(
-            api, budget, token, "api.github.com", required=require_source
+            api, budget, token, authority, required=require_source, **destination
         )
         branch = document.get("default_branch")
         branch_doc, branch_error = (
@@ -691,8 +732,9 @@ def host_settings(host, project, budget, token=None, *, require_source=False):
                 api + "/branches/" + quote(branch, safe=""),
                 budget,
                 token,
-                "api.github.com",
+                authority,
                 required=require_source,
+                **destination,
             )
             if isinstance(branch, str) and branch
             else ({}, error)
@@ -709,7 +751,8 @@ def host_settings(host, project, budget, token=None, *, require_source=False):
                 api + "/branches/" + quote(branch, safe="") + "/protection",
                 budget,
                 token,
-                "api.github.com",
+                authority,
+                **destination,
             )
         reviews = protection.get("required_pull_request_reviews")
         required_reviews = (
@@ -727,7 +770,9 @@ def host_settings(host, project, budget, token=None, *, require_source=False):
         )
         # A ruleset can only add requirements to what classic protection reports.
         rules = (
-            github_branch_rules(api, branch, budget, token) if protected is True else {}
+            github_branch_rules(api, branch, budget, token, authority, **destination)
+            if protected is True
+            else {}
         )
         ruleset_reviews = any(
             type(rule.get("required_approving_review_count")) is int
@@ -774,8 +819,7 @@ def host_settings(host, project, budget, token=None, *, require_source=False):
         public = document.get("private") is False
 
     else:
-        api = f"https://{host}/api/v4/projects/" + quote(project, safe="")
-        destination = {"gitlab_host": host} if host != "gitlab.com" else {}
+        api = base + quote(project, safe="")
         document, error = json_get(
             api, budget, token, host, required=require_source, **destination
         )
@@ -974,7 +1018,7 @@ def credential_get(url, budget, *, token=None, token_host=None, **kwargs):
 
 
 def select_remote(options, budget):
-    host, project = repository_url(options.repo)
+    host, project, platform = remote_target(options.repo, getattr(options, "platform", None))
     if any(
         (
             options.patch,
@@ -993,9 +1037,25 @@ def select_remote(options, budget):
         )
     token = select_token(host, options.token_env)
     options._remote_token = token
-    settings, revision, public = host_settings(
-        host, project, budget, token, require_source=True
-    )
+    try:
+        settings, revision, public = host_settings(
+            host, project, budget, token, require_source=True, platform=platform
+        )
+    except RemoteError as error:
+        if error.status != 404 or isinstance(error, RateLimited):
+            raise
+        kind = "repository" if platform == "github" else "project, not a group,"
+        hint = (
+            "; for GitHub Enterprise Server, add --platform github"
+            if host != "gitlab.com" and platform == "gitlab"
+            and getattr(options, "platform", None) is None
+            else ""
+        )
+        raise RemoteError(
+            f"Repository source: not found or not accessible (HTTP 404); check that the URL "
+            f"names a {kind} and that the access token can read it{hint}. No score is available.",
+            404,
+        ) from None
     if revision is None:
         raise SourceError(
             "Repository has no readable default-branch commit (empty repository or inaccessible branch); no score is available."
@@ -1006,10 +1066,7 @@ def select_remote(options, budget):
         raise SourceError(
             "Repository host returned an invalid commit ID; no score is available."
         )
-    token_host = "api.github.com" if host == "github.com" else host
-    destination = (
-        {"gitlab_host": host} if host not in {"github.com", "gitlab.com"} else {}
-    )
+    _, token_host, destination = api_destination(host, platform)
 
     # Stop network selection before the overall deadline, leaving time to scan
     # the sources already available and publish their observed pattern index.
@@ -1025,7 +1082,8 @@ def select_remote(options, budget):
             # Public files come from the raw host: no API quota, no token in transit.
             authenticated=bool(token) and not public,
             # GitLab has no quota-free raw host: batch file contents per request.
-            graphql=host != "github.com",
+            graphql=platform == "gitlab",
+            platform=platform,
         )
     finally:
         read.close()

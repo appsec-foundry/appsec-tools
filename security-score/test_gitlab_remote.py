@@ -19,6 +19,14 @@ import score_remote_sources as remote_sources
 import score_sources as sources
 
 
+def aborted(text):
+    """Structured output of an aborted run holds only the error object, never a result."""
+    document = json.loads(text)
+    if set(document) != {"error"} or set(document["error"]) != {"category", "retryable", "message"}:
+        raise AssertionError(f"not an aborted-run document: {document}")
+    return document["error"]
+
+
 class GitLabRemoteTests(unittest.TestCase):
     HOST = "gitlab.internal:8443"
     REPO = f"https://{HOST}/group/team/project"
@@ -74,7 +82,8 @@ class GitLabRemoteTests(unittest.TestCase):
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
                     self.assertEqual(cli.main(["--legacy-score", url, "--json"]), 1)
                 get.assert_not_called()
-                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(aborted(output.getvalue())["category"], "error")
+                self.assertNotIn("secret", output.getvalue())
                 self.assertNotIn("secret", errors.getvalue())
 
     def test_private_addresses_are_limited_to_the_selected_gitlab_instance(self):
@@ -342,24 +351,231 @@ class GitLabRemoteTests(unittest.TestCase):
                 with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
                     status = cli.main(["--legacy-score", self.REPO, "--token-env", "ISOLATED_GITLAB_READ_TOKEN", "--json"])
                 self.assertEqual(status, 1)
-                self.assertEqual(output.getvalue(), "")
+                aborted(output.getvalue())
                 get.assert_not_called()
+                self.assertNotIn("injection", output.getvalue())
                 self.assertNotIn("injection", errors.getvalue())
 
     def test_unauthorized_or_missing_project_does_not_produce_a_score_or_leak_token(self):
-        for failure in (401, 403, 404):
+        for failure, category in ((401, "access"), (403, "access"), (404, "not_found")):
             with self.subTest(status=failure):
                 status, output, errors, _ = self.scan(failure=failure)
                 self.assertEqual(status, 1)
-                self.assertEqual(output, "")
+                self.assertEqual(aborted(output)["category"], category)
+                self.assertNotIn("score\"", output)
                 self.assertIn("No score", errors)
                 self.assertNotIn(self.TOKEN, errors)
+                self.assertNotIn(self.TOKEN, output)
+
+    def test_missing_project_names_group_urls_and_the_github_enterprise_option(self):
+        status, output, errors, _ = self.scan(failure=404)
+        self.assertEqual(status, 1)
+        message = aborted(output)["message"]
+        self.assertIn("names a project, not a group", message)
+        self.assertIn("--platform github", message)
+        self.assertIn(message, errors)
 
     def test_analyzer_is_not_invoked_for_a_self_managed_url(self):
         with mock.patch.object(cli, "command") as command:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main(["--legacy-score", self.REPO, "--engine", "analyzer"]), 1)
             command.assert_not_called()
+
+
+class GitHubEnterpriseRemoteTests(unittest.TestCase):
+    HOST = "github.example.internal"
+    REPO = f"https://{HOST}/org/project"
+    API = f"https://{HOST}/api/v3/repos/org/project"
+    TOKEN = "isolated-test-token"
+
+    def setUp(self):
+        proxy = mock.patch.object(remote, "proxy_for", return_value=None)
+        proxy.start()
+        self.addCleanup(proxy.stop)
+
+    def scan(self, *args, failure=None, token=True):
+        source = b"eval(payload)\n"
+        oid = remote_sources.blob_id(source, "b" * 40)
+        requests = []
+
+        def fetch(url, budget, **kwargs):
+            requests.append((url, kwargs))
+            if failure:
+                return None, failure
+            path = urlsplit(url).path
+            if url == self.API:
+                data = {"default_branch": "main", "private": True}
+            elif path.endswith("/branches/main"):
+                data = {"protected": False, "commit": {"sha": "a" * 40}}
+            elif path.endswith("/git/trees/" + "a" * 40):
+                data = {"truncated": False, "tree": [
+                    {"path": "app.py", "type": "blob", "mode": "100644", "sha": oid, "size": len(source)},
+                ]}
+            elif path.endswith("/git/blobs/" + oid):
+                return source, 200
+            elif path.endswith("/commits"):
+                data = [{"sha": "a" * 40, "parents": [], "commit": {"message": "Initial"}}]
+            elif path.endswith("/branches"):
+                data = [{"name": "main"}]
+            else:
+                raise AssertionError(f"Unexpected API request: {url}")
+            return json.dumps(data).encode(), 200
+
+        output, errors = io.StringIO(), io.StringIO()
+        environment = {"ISOLATED_GHE_READ_TOKEN": self.TOKEN} if token else {}
+        selection = ["--token-env", "ISOLATED_GHE_READ_TOKEN"] if token else []
+        with (
+            mock.patch.dict(os.environ, environment, clear=True),
+            mock.patch.object(remote, "get", side_effect=fetch),
+            mock.patch.object(sources, "command", side_effect=AssertionError("Git must not run")),
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors),
+        ):
+            status = cli.main(["--legacy-score", *args, *selection, "--json"])
+        return status, output.getvalue(), errors.getvalue(), requests
+
+    def test_enterprise_server_is_read_through_its_v3_api_only(self):
+        status, output, errors, requests = self.scan(self.REPO, "--platform", "github")
+        self.assertEqual(status, 0, errors)
+        result = json.loads(output)
+        self.assertEqual(result["scope"]["repository"], self.REPO)
+        self.assertEqual(result["coverage"]["files_downloaded"], 1)
+        self.assertTrue(any(row["rule"] == "PY-EXEC" for row in result["findings"]))
+        settings = {row["setting"]: row["status"] for row in result["host_settings"]}
+        self.assertEqual(settings["default_branch_protection"], "not_set")
+        for url, kwargs in requests:
+            self.assertTrue(url.startswith(self.API + "/") or url == self.API, url)
+            self.assertEqual(kwargs["github_host"], self.HOST)
+            self.assertNotIn("gitlab_host", kwargs)
+            self.assertEqual(kwargs["token_host"], self.HOST)
+            self.assertNotIn("body", kwargs)
+
+    def test_enterprise_history_in_details_uses_the_same_api(self):
+        status, output, errors, requests = self.scan(self.REPO, "--platform", "github", "--details")
+        self.assertIn(status, {0, 2}, errors)
+        history = json.loads(output)["overview"]["development"]["history"]
+        self.assertNotIn("unavailable", history)
+        self.assertTrue(any(url.startswith(self.API + "/commits?") for url, _ in requests))
+
+    def test_anonymous_enterprise_sources_never_use_the_github_com_raw_host(self):
+        status, _, errors, requests = self.scan(self.REPO, "--platform", "github", token=False)
+        self.assertEqual(status, 0, errors)
+        self.assertFalse(any("githubusercontent" in url or "api.github.com" in url for url, _ in requests))
+
+    def test_missing_enterprise_repository_names_the_repository_without_the_platform_hint(self):
+        status, output, _, _ = self.scan(self.REPO, "--platform", "github", failure=404)
+        self.assertEqual(status, 1)
+        error = aborted(output)
+        self.assertEqual(error["category"], "not_found")
+        self.assertIn("names a repository", error["message"])
+        self.assertNotIn("--platform", error["message"])
+
+    def test_platform_selection_is_validated_before_network_access(self):
+        for args in (
+            [f"https://{self.HOST}/org/team/project", "--platform", "github"],
+            [f"https://{self.HOST}/org", "--platform", "github"],
+            ["https://github.com/org/project", "--platform", "gitlab"],
+            ["https://gitlab.com/group/project", "--platform", "github"],
+        ):
+            with self.subTest(args=args):
+                status, output, _, requests = self.scan(*args)
+                self.assertEqual(status, 1)
+                self.assertEqual(aborted(output)["category"], "error")
+                self.assertEqual(requests, [])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as exit_status:
+                cli.main([".", "--platform", "github"])
+        self.assertEqual(exit_status.exception.code, 2)
+
+    def test_matching_platform_for_a_public_host_is_accepted(self):
+        self.assertEqual(
+            remote.remote_target("https://github.com/org/project", "github"),
+            ("github.com", "org/project", "github"),
+        )
+        self.assertEqual(
+            remote.remote_target(f"https://{self.HOST}/group/team/project"),
+            (self.HOST, "group/team/project", "gitlab"),
+        )
+
+    def request(self, url, **kwargs):
+        response = mock.Mock(status=200)
+        response.getheader.return_value = None
+        response.read.side_effect = [b"{}", b""]
+        connection = mock.Mock()
+        connection.getresponse.return_value = response
+        rows = [(socket.AF_INET, 1, 6, "", ("10.23.4.5", 443))]
+        with (
+            mock.patch.object(remote.socket, "getaddrinfo", return_value=rows),
+            mock.patch.object(remote.socket, "socket", return_value=mock.Mock()),
+            mock.patch.object(remote.http.client, "HTTPSConnection", return_value=connection),
+        ):
+            result = remote.get(url, sources.Budget(), github_host=self.HOST, **kwargs)
+        return result, connection
+
+    def test_enterprise_token_is_a_bearer_token_bound_to_the_selected_host(self):
+        result, connection = self.request(self.API, token=self.TOKEN, token_host=self.HOST)
+        self.assertEqual(result, (b"{}", 200))
+        headers = connection.request.call_args.kwargs["headers"]
+        self.assertEqual(headers["Authorization"], "Bearer " + self.TOKEN)
+        self.assertNotIn("PRIVATE-TOKEN", headers)
+        _, connection = self.request(self.API, token=self.TOKEN, token_host="other.internal")
+        self.assertNotIn("Authorization", connection.request.call_args.kwargs["headers"])
+
+    def test_enterprise_requests_cannot_leave_the_selected_host_or_repository_api(self):
+        for url, kwargs in (
+            (f"https://{self.HOST}/api/v4/projects/org%2Fproject", {}),
+            (f"https://{self.HOST}/api/graphql", {"body": b"{}"}),
+            (f"https://{self.HOST}/login", {}),
+            ("https://other.internal/api/v3/repos/org/project", {}),
+            ("https://api.github.com/repos/org/project", {}),
+            ("https://raw.githubusercontent.com/org/project/main/app.py", {}),
+        ):
+            with self.subTest(url=url), mock.patch.object(remote.socket, "socket") as connect:
+                with self.assertRaises(sources.SourceError):
+                    remote.get(url, sources.Budget(), github_host=self.HOST, **kwargs)
+                connect.assert_not_called()
+        with self.assertRaises(sources.SourceError):
+            remote.get(self.API, sources.Budget(), github_host=self.HOST, gitlab_host=self.HOST)
+
+
+class AbortedRunTests(unittest.TestCase):
+    def run_cli(self, *args, error):
+        output, errors = io.StringIO(), io.StringIO()
+        with (
+            mock.patch.object(cli, "select_remote", side_effect=error),
+            contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors),
+        ):
+            status = cli.main(["https://github.com/org/project", *args])
+        return status, output.getvalue(), errors.getvalue()
+
+    def test_unresolvable_host_is_a_retryable_network_failure(self):
+        with mock.patch.object(remote.socket, "getaddrinfo", side_effect=OSError("isolated")):
+            with self.assertRaises(sources.RemoteError) as raised:
+                remote.public_addresses("github.example.internal", sources.Budget())
+        self.assertEqual(sources.error_category(raised.exception), ("network", True))
+
+    def test_time_limit_is_not_marked_retryable(self):
+        status, output, _ = self.run_cli("--json", error=sources.BudgetExceeded("Time budget exhausted."))
+        self.assertEqual(status, 1)
+        self.assertEqual(aborted(output), {
+            "category": "time_limit", "retryable": False, "message": "Time budget exhausted.",
+        })
+
+    def test_yaml_and_plain_output_report_the_same_failure(self):
+        error = sources.RemoteError("Repository source: connection failed. No score is available.", 0)
+        status, output, errors = self.run_cli("--yaml", error=error)
+        self.assertEqual(status, 3)
+        self.assertEqual(output.splitlines(), [
+            '"error":',
+            '  "category": "network"',
+            '  "retryable": true',
+            '  "message": "Repository source: connection failed. No score is available."',
+        ])
+        self.assertIn("connection failed", errors)
+        status, output, errors = self.run_cli(error=error)
+        self.assertEqual((status, output), (3, ""))
+        self.assertIn("connection failed", errors)
+        status, output, _ = self.run_cli("--quiet", error=error)
+        self.assertEqual((status, output), (3, ""))
 
 
 if __name__ == "__main__":

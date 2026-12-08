@@ -181,11 +181,23 @@ remain. A directory without `.git` or a rate limit shows as `unavailable`.
 
 ## Repository URLs
 
-HTTPS URLs on GitHub.com, GitLab.com and self-managed GitLab instances are
-supported, including nested GitLab groups. Other HTTPS hosts are treated as
-GitLab. The host and optional port come directly from the repository URL;
-there is no separate host option. URLs must not contain credentials, query
-strings, or fragments.
+HTTPS URLs on GitHub.com, GitLab.com, self-managed GitLab instances and GitHub
+Enterprise Server are supported, including projects in nested GitLab groups.
+Other HTTPS hosts are treated as GitLab; `--platform github` selects the GitHub
+Enterprise Server API (`/api/v3`) instead. `--platform` applies to self-managed
+hosts only and must match GitHub.com or GitLab.com if given for them. The host
+and optional port come directly from the repository URL. URLs must not contain
+credentials, query strings, or fragments.
+
+A URL names one repository. GitHub URLs, including GitHub Enterprise, need
+exactly `owner/repository`; an organization URL is rejected before any request.
+A GitLab group path looks like a project path, so it is sent to the project API
+and fails with HTTP 404; the message then points to group URLs and, for a
+self-managed host without `--platform`, to `--platform github`.
+
+```sh
+security-score https://github.company.example/org/project --platform github --token-env GHE_READ_TOKEN
+```
 
 An optional `.git` suffix and a trailing slash are normalized before the API
 lookup. For example, `/team/project`, `/team/project.git` and
@@ -200,10 +212,14 @@ For a private GitLab project, provide a token with `read_api` and project access
 through the named environment variable. It is sent only to the selected
 HTTPS origin. RFC 1918 private IPv4, [RFC 6598 shared address space](https://www.rfc-editor.org/rfc/rfc6598)
 (`100.64.0.0/10`) and IPv6 unique-local addresses are supported for self-managed
-GitLab. Loopback, link-local and metadata destinations remain
+GitLab and GitHub Enterprise. Loopback, link-local and metadata destinations remain
 blocked. TLS verification stays enabled. Trust an internal CA through the system
 trust store or `SSL_CERT_FILE`. The optional Analyzer engine supports GitHub.com
 and GitLab.com URLs only.
+
+For GitHub Enterprise Server, the token is sent as a bearer token to the selected
+origin, and all sources are read through its REST API; the quota-free raw host
+exists only for GitHub.com.
 
 The tool does not clone the repository. It lists the files at one commit and
 downloads only files it can check. If a large repository does not fit into the

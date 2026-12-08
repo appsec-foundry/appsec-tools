@@ -17,6 +17,14 @@ import score_remote as remote
 import score_sources as sources
 
 
+def aborted(text):
+    """Structured output of an aborted run holds only the error object, never a result."""
+    document = json.loads(text)
+    if set(document) != {"error"} or set(document["error"]) != {"category", "retryable", "message"}:
+        raise AssertionError(f"not an aborted-run document: {document}")
+    return document["error"]
+
+
 class AutomaticTokenTests(unittest.TestCase):
     HOST = "gitlab.internal:8443"
     ORIGIN = "https://" + HOST
@@ -356,7 +364,8 @@ class AutomaticTokenTests(unittest.TestCase):
         self.assertEqual(get.call_count, 2)
         self.assertIsNone(get.call_args_list[0].kwargs["token"])
         self.assertEqual(get.call_args_list[1].kwargs["token"], self.TOKEN)
-        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(aborted(output.getvalue())["category"], "not_found")
+        self.assertNotIn(self.TOKEN, output.getvalue())
         self.assertIn("HTTP 404", errors.getvalue())
         self.assertNotIn(self.TOKEN, errors.getvalue())
 

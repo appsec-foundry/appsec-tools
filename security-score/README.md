@@ -199,13 +199,16 @@ security-score /path/to/repository --base main --head HEAD
 security-score https://github.com/example/private-project --token-env GITHUB_READ_TOKEN
 ```
 
-URLs work for GitHub.com, GitLab.com and self-managed GitLab instances. Other
-HTTPS hosts are treated as GitLab; the host and optional port come from the
-repository URL. Public repositories need no token. To select a token explicitly,
-put it in an environment variable and pass its name:
+URLs work for GitHub.com, GitLab.com, self-managed GitLab and GitHub
+Enterprise Server. Other HTTPS hosts are treated as GitLab; add
+`--platform github` for GitHub Enterprise Server. The host and optional port
+come from the repository URL. A URL must name a single repository or project,
+not a GitLab group or GitHub organization. Public repositories need no token. To
+select a token explicitly, put it in an environment variable and pass its name:
 
 ```sh
 security-score https://gitlab.company.example/team/project --token-env GITLAB_READ_TOKEN --details
+security-score https://github.company.example/org/project --platform github --token-env GHE_READ_TOKEN
 ```
 
 Repository URLs work with or without a trailing `.git`; both select the same
@@ -251,7 +254,7 @@ including shared address space `100.64.0.0/10`, and custom HTTPS ports are
 supported; loopback, link-local and cloud metadata addresses remain
 blocked. For an internal certificate authority, use your system trust store or
 set `SSL_CERT_FILE` to its CA bundle. SSH URLs and other Git providers need a
-local checkout. Self-managed GitLab URLs use the internal engine.
+local checkout. Self-managed GitLab and GitHub Enterprise URLs use the internal engine.
 
 HTTP proxies are supported for HTTPS repository scans:
 
@@ -287,7 +290,25 @@ for a partial result.
 | 0 | Complete result, including a change rated `unclear` |
 | 1 | Incomplete result or error, such as a reached limit or an inaccessible repository |
 | 2 | Partial or undetermined result, or invalid arguments |
+| 3 | No result because of a temporary failure (network, host error, rate limit); retrying later may succeed |
 | 130 | Cancelled |
+
+When a run stops without a result, `--json` and `--yaml` print only an error
+object; the message also goes to stderr:
+
+```json
+{
+  "error": {
+    "category": "not_found",
+    "retryable": false,
+    "message": "Repository source: not found or not accessible (HTTP 404); ..."
+  }
+}
+```
+
+`category` is one of `not_found`, `access`, `rate_limit`, `network`,
+`time_limit`, `remote` or `error`. A missing repository and a private one
+without access both return `not_found`.
 
 ## Limits
 

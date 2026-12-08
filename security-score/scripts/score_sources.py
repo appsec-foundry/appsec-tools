@@ -80,6 +80,25 @@ class RateLimited(RemoteError):
     pass
 
 
+def error_category(error):
+    """Classify an aborted run for automation: (category, retrying may succeed)."""
+    if isinstance(error, BudgetExceeded):
+        return "time_limit", False
+    if isinstance(error, RateLimited) or (
+        isinstance(error, RemoteError) and error.status == 429
+    ):
+        return "rate_limit", True
+    if isinstance(error, RemoteError):
+        if error.status == 404:
+            return "not_found", False
+        if error.status in {401, 403}:
+            return "access", False
+        if not error.status or error.status >= 500:
+            return "network", True
+        return "remote", False
+    return "error", False
+
+
 class Budget:
     def __init__(self, seconds=60):
         self.deadline = time.monotonic() + seconds

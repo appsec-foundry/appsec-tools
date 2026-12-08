@@ -49,6 +49,14 @@ def legacy_main(arguments):
     return cli.main(["--legacy-score", *arguments])
 
 
+def aborted(text):
+    """Structured output of an aborted run holds only the error object, never a result."""
+    document = json.loads(text)
+    if set(document) != {"error"} or set(document["error"]) != {"category", "retryable", "message"}:
+        raise AssertionError(f"not an aborted-run document: {document}")
+    return document["error"]
+
+
 class ScoreTests(unittest.TestCase):
     def test_help_and_invalid_arguments_do_not_add_version_banners_or_scan(self):
         for flags, expected_status in ((["--help"], 0), (["--unknown-option"], 2)):
@@ -142,7 +150,8 @@ class ScoreTests(unittest.TestCase):
         ):
             status = legacy_main(["--json"])
         self.assertEqual(status, 1)
-        self.assertEqual(output.getvalue(), "")
+        self.assertNotIn("SYNTHETIC_PRIVATE_DIAGNOSTIC", output.getvalue())
+        self.assertEqual(aborted(output.getvalue())["category"], "error")
         self.assertNotIn("Traceback", errors.getvalue())
         self.assertNotIn("SYNTHETIC_PRIVATE_DIAGNOSTIC", errors.getvalue())
 
@@ -979,11 +988,11 @@ class ScoreTests(unittest.TestCase):
         output, errors = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             status = legacy_main([str(self.repo), "--json", *args])
-        return (
-            status,
-            json.loads(output.getvalue()) if output.getvalue() else None,
-            errors.getvalue(),
-        )
+        document = json.loads(output.getvalue()) if output.getvalue() else None
+        if document is not None and "error" in document:
+            aborted(output.getvalue())
+            document = None
+        return status, document, errors.getvalue()
 
     def git(self, *args):
         result = subprocess.run(
@@ -1262,7 +1271,7 @@ class ScoreTests(unittest.TestCase):
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             status = legacy_main([str(self.repo / "missing"), "--json"])
         self.assertEqual(status, 1)
-        self.assertEqual(output.getvalue(), "")
+        self.assertFalse(aborted(output.getvalue())["retryable"])
         self.assertIn(
             "Local source directory does not exist or is not accessible",
             errors.getvalue(),
@@ -1287,7 +1296,7 @@ class ScoreTests(unittest.TestCase):
             ):
                 status = legacy_main([url, "--json"])
             self.assertEqual(status, 1)
-            self.assertEqual(output.getvalue(), "")
+            self.assertEqual(aborted(output.getvalue())["category"], "error")
             self.assertNotIn("Local source directory", errors.getvalue())
 
     def test_remote_source_failure_without_evidence_has_no_numeric_score(self):
@@ -4655,7 +4664,7 @@ class RemoteTests(unittest.TestCase):
             ):
                 status = legacy_main(["https://github.com/example/project", "--json"])
             self.assertEqual(status, 1)
-            self.assertEqual(output.getvalue(), "")
+            aborted(output.getvalue())
             self.assertIn("invalid commit ID", errors.getvalue())
             get.assert_not_called()
 
@@ -5843,8 +5852,11 @@ class RemoteTests(unittest.TestCase):
             contextlib.redirect_stderr(errors),
         ):
             status = legacy_main(["https://github.com/example/project", "--json"])
-        self.assertEqual(status, 1)
-        self.assertEqual(output.getvalue(), "")
+        self.assertEqual(status, 3)
+        self.assertEqual(
+            aborted(output.getvalue()),
+            {"category": "rate_limit", "retryable": True, "message": str(error)},
+        )
         self.assertIn("GitHub API rate limit reached", errors.getvalue())
         self.assertNotIn("Traceback", errors.getvalue())
 
@@ -5931,12 +5943,13 @@ class RemoteTests(unittest.TestCase):
         )
 
     def test_missing_inaccessible_and_rate_limited_repositories_have_clear_errors(self):
-        for status, expected in (
-            (404, "not found or not accessible"),
-            (401, "authentication failed"),
-            (403, "access denied or API rate limit"),
-            (429, "API rate limit"),
-            (0, "connection failed"),
+        for status, expected, category, code in (
+            (404, "not found or not accessible", "not_found", 1),
+            (401, "authentication failed", "access", 1),
+            (403, "access denied or API rate limit", "access", 1),
+            (429, "API rate limit", "rate_limit", 3),
+            (0, "connection failed", "network", 3),
+            (503, "retry later", "network", 3),
         ):
             with (
                 self.subTest(status=status),
@@ -5948,8 +5961,10 @@ class RemoteTests(unittest.TestCase):
                     contextlib.redirect_stderr(errors),
                 ):
                     result = legacy_main(["https://github.com/example/project", "--json"])
-                self.assertEqual(result, 1)
-                self.assertEqual(output.getvalue(), "")
+                self.assertEqual(result, code)
+                error = aborted(output.getvalue())
+                self.assertEqual((error["category"], error["retryable"]), (category, code == 3))
+                self.assertIn(expected, error["message"])
                 self.assertIn(expected, errors.getvalue())
                 self.assertIn("No score", errors.getvalue())
 

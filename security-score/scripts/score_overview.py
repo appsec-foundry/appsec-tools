@@ -19,7 +19,7 @@ from score_ai import package_name as ai_package
 from score_architecture import COMMENT_LINE, JS_NAME, bracket_pairs, js_arguments, js_imports
 from score_core import BRACE_EXTENSIONS, GO_EXTENSIONS, GRADLE_BUILD_FILES, JS_EXTENSIONS, javascript_code
 from score_infrastructure import OWN_CODE, ci_file, document, line_of, logical_lines
-from score_remote import json_get, repository_url, select_token
+from score_remote import api_destination, json_get, remote_target, select_token
 from score_reporting import container_build_file, origin, source_priority
 from score_sources import SourceError, git
 
@@ -943,33 +943,23 @@ def gitlab_commit(row):
 
 def remote_history(options, revision, budget):
     """One page of commits and one of branches: two API requests per --details run."""
-    host, project = repository_url(options.repo)
+    host, project, platform = remote_target(options.repo, getattr(options, "platform", None))
     token = (
         options._remote_token
         if hasattr(options, "_remote_token")
         else select_token(host, options.token_env)
     )
-    if host == "github.com":
-        api, token_host, parse = (
-            "https://api.github.com/repos/" + project,
-            "api.github.com",
-            github_commit,
-        )
+    base, token_host, destination = api_destination(host, platform)
+    if platform == "github":
+        api, parse = base + project, github_commit
         commits_url = f"{api}/commits?sha={revision}&per_page={COMMIT_SAMPLE}"
         branches_url = f"{api}/branches?per_page={BRANCH_PAGE}"
     else:
-        api, token_host, parse = (
-            f"https://{host}/api/v4/projects/" + quote(project, safe=""),
-            host,
-            gitlab_commit,
-        )
+        api, parse = base + quote(project, safe=""), gitlab_commit
         commits_url = (
             f"{api}/repository/commits?ref_name={revision}&per_page={COMMIT_SAMPLE}"
         )
         branches_url = f"{api}/repository/branches?per_page={BRANCH_PAGE}"
-    destination = (
-        {"gitlab_host": host} if host not in {"github.com", "gitlab.com"} else {}
-    )
     commits, reason = json_get(
         commits_url, budget, token, token_host, list, **destination
     )
