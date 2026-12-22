@@ -94,7 +94,7 @@ scan does not load this code, reads no Git history and sends no extra API reques
 
 | Block | Content |
 | --- | --- |
-| Technology | Languages, files by kind, frameworks, route totals, HTTP methods and API types, test tools, declared runtimes, package tools |
+| Technology | Languages, files by kind, frontend and backend frameworks with declared major version, databases, security libraries, route totals, HTTP methods and API types, test tools, declared runtimes, package tools, languages with and without rules |
 | Technology risks | Entries of a bundled list: dependencies that are insecure in every version or end of life, such as `node-serialize` or Log4j 1; runtimes and base images past end of life; DES, RC4, ECB mode and TLS below 1.2; Flash and Silverlight content |
 | Development | Branches, up to the last 100 commits with pull or merge request markers, merges, authors and latest date; CODEOWNERS and other process files; CI system, whether it runs on pull or merge requests and runs tests; quality and security tools |
 
@@ -104,6 +104,18 @@ must not depend on the output mode. An empty row says nothing was recognized, no
 that the technology is absent. Risk entries cover manifests, source and build files
 outside `tests` and `examples`. `go.mod` is read for frameworks and test tools, but
 the bundled list has no Go entries; Ruby manifests are not read.
+
+`Frontend`, `Backend`, `Databases` and `Security libs` name technologies declared in
+`package.json`, `composer.json`, `requirements*.txt`, `pyproject.toml`, `pom.xml`,
+Gradle build files and `go.mod`. A declaration does not prove use, and the version is
+the declared major version, not the installed one. Only entries of the bundled tables
+appear, so this is no dependency list. Test and development dependencies count only
+for the frontend, where bundled UI frameworks are often declared. A folder in
+parentheses says where the manifest is, unless it is the repository root.
+`Rules cover` and `No rules for` list the application languages with and without
+source rules; `Unread routes` lists declared backend frameworks whose routes `Routes`
+does not count. Structured output has the same data under `overview.stack`;
+`overview.frameworks` keeps the plain list of names.
 
 `Routes` counts recognized declarations in already-read source files, excluding
 tests, examples, dependencies and patch fragments. JavaScript/TypeScript recognizes

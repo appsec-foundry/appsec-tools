@@ -59,7 +59,19 @@ rated bars color the filled portion and leave the remainder dim. Profiles stay
 with their area, and Compose services are grouped by source file with their
 configuration keys, values and source lines retained. Long runtime and commit
 summaries wrap to the terminal width without dropping information.
-The overview separates route counts, HTTP methods and recognized API types,
+The overview names the declared frontend and backend technologies and what the
+rules can read. For Juice Shop it includes:
+
+```text
+Frontend        Angular 22 (frontend/)
+Backend         Express 4, Socket.IO 4
+Databases       MarsDB, SQLite
+Security libs   cors, express-ipfilter, express-jwt, express-rate-limit, helmet, jsonwebtoken,
+                jwt-decode, otplib, sanitize-html
+Rules cover     JavaScript, TypeScript
+```
+
+It also separates route counts, HTTP methods and recognized API types,
 without listing paths:
 
 ```text

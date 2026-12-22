@@ -13,11 +13,19 @@ from bisect import bisect_left
 from collections import Counter
 from pathlib import Path
 import re
+import tomllib
 from urllib.parse import quote
 
 from score_ai import package_name as ai_package
 from score_architecture import COMMENT_LINE, JS_NAME, bracket_pairs, js_arguments, js_imports
-from score_core import BRACE_EXTENSIONS, GO_EXTENSIONS, GRADLE_BUILD_FILES, JS_EXTENSIONS, javascript_code
+from score_core import (
+    BRACE_EXTENSIONS,
+    GO_EXTENSIONS,
+    GRADLE_BUILD_FILES,
+    JS_EXTENSIONS,
+    UNSUPPORTED_CODE_EXTENSIONS,
+    javascript_code,
+)
 from score_infrastructure import OWN_CODE, ci_file, document, line_of, logical_lines
 from score_remote import api_destination, json_get, remote_target, select_token
 from score_reporting import container_build_file, origin, source_priority
@@ -355,6 +363,11 @@ FRAMEWORKS = {
     ("npm", "@nestjs/core"): "NestJS",
     ("npm", "next"): "Next.js",
     ("npm", "nuxt"): "Nuxt",
+    ("npm", "@sveltejs/kit"): "SvelteKit",
+    ("npm", "angular"): "AngularJS",
+    ("npm", "preact"): "Preact",
+    ("npm", "solid-js"): "Solid",
+    ("npm", "jquery"): "jQuery",
     ("npm", "@angular/core"): "Angular",
     ("npm", "react"): "React",
     ("npm", "vue"): "Vue",
@@ -371,6 +384,10 @@ FRAMEWORKS = {
     ("python", "pyramid"): "Pyramid",
     ("python", "celery"): "Celery",
     ("maven", "org.springframework.boot"): "Spring Boot",
+    ("maven", "org.springframework:spring-webmvc"): "Spring MVC",
+    ("maven", "org.springframework.boot:spring-boot-starter-thymeleaf"): "Thymeleaf",
+    ("maven", "org.thymeleaf"): "Thymeleaf",
+    ("maven", "org.webjars:jquery"): "jQuery",
     ("maven", "io.quarkus"): "Quarkus",
     ("maven", "io.micronaut"): "Micronaut",
     ("maven", "io.ktor"): "Ktor",
@@ -383,7 +400,100 @@ FRAMEWORKS = {
     ("go", "google.golang.org/grpc"): "gRPC",
     ("php", "laravel/framework"): "Laravel",
     ("php", "symfony/framework-bundle"): "Symfony",
+    ("php", "slim/slim"): "Slim",
 }
+# Every other framework counts as backend.
+FRONTEND = {
+    "Angular", "AngularJS", "Electron", "jQuery", "Preact", "React", "Solid", "Svelte",
+    "Thymeleaf", "Vue",
+}
+BOTH_SIDES = {"Next.js", "Nuxt", "SvelteKit"}
+# Backend frameworks whose usual declarations route_counts reads, and those without HTTP routes.
+ROUTES_READ = {
+    "aiohttp", "chi", "Echo", "Express", "FastAPI", "Fastify", "Fiber", "Flask", "Gin",
+    "Gorilla mux", "Koa", "Spring Boot", "Spring MVC",
+}
+NO_ROUTES = {"Celery", "GraphQL", "gRPC", "Socket.IO"}
+DATABASES = {
+    ("npm", "pg"): "PostgreSQL",
+    ("npm", "postgres"): "PostgreSQL",
+    ("python", "psycopg"): "PostgreSQL",
+    ("python", "psycopg2"): "PostgreSQL",
+    ("python", "psycopg2-binary"): "PostgreSQL",
+    ("python", "asyncpg"): "PostgreSQL",
+    ("maven", "org.postgresql"): "PostgreSQL",
+    ("go", "github.com/lib/pq"): "PostgreSQL",
+    ("go", "github.com/jackc/pgx/v5"): "PostgreSQL",
+    ("npm", "mysql"): "MySQL/MariaDB",
+    ("npm", "mysql2"): "MySQL/MariaDB",
+    ("npm", "mariadb"): "MySQL/MariaDB",
+    ("python", "mysqlclient"): "MySQL/MariaDB",
+    ("python", "pymysql"): "MySQL/MariaDB",
+    ("maven", "com.mysql"): "MySQL/MariaDB",
+    ("maven", "mysql"): "MySQL/MariaDB",
+    ("maven", "org.mariadb.jdbc"): "MySQL/MariaDB",
+    ("go", "github.com/go-sql-driver/mysql"): "MySQL/MariaDB",
+    ("npm", "sqlite3"): "SQLite",
+    ("npm", "better-sqlite3"): "SQLite",
+    ("python", "aiosqlite"): "SQLite",
+    ("maven", "org.xerial"): "SQLite",
+    ("go", "github.com/mattn/go-sqlite3"): "SQLite",
+    ("go", "modernc.org/sqlite"): "SQLite",
+    ("npm", "mssql"): "SQL Server",
+    ("python", "pymssql"): "SQL Server",
+    ("maven", "com.microsoft.sqlserver"): "SQL Server",
+    ("npm", "oracledb"): "Oracle Database",
+    ("python", "oracledb"): "Oracle Database",
+    ("python", "cx-oracle"): "Oracle Database",
+    ("maven", "com.oracle.database.jdbc"): "Oracle Database",
+    ("maven", "com.h2database"): "H2",
+    ("maven", "org.hsqldb"): "HSQLDB",
+    ("npm", "mongodb"): "MongoDB",
+    ("npm", "mongoose"): "MongoDB",
+    ("npm", "marsdb"): "MarsDB",
+    ("python", "pymongo"): "MongoDB",
+    ("python", "motor"): "MongoDB",
+    ("python", "mongoengine"): "MongoDB",
+    ("maven", "org.mongodb"): "MongoDB",
+    ("maven", "org.springframework.boot:spring-boot-starter-data-mongodb"): "MongoDB",
+    ("go", "go.mongodb.org/mongo-driver"): "MongoDB",
+    ("npm", "redis"): "Redis",
+    ("npm", "ioredis"): "Redis",
+    ("python", "redis"): "Redis",
+    ("maven", "redis.clients"): "Redis",
+    ("maven", "org.springframework.boot:spring-boot-starter-data-redis"): "Redis",
+    ("go", "github.com/redis/go-redis/v9"): "Redis",
+    ("npm", "@elastic/elasticsearch"): "Elasticsearch",
+    ("python", "elasticsearch"): "Elasticsearch",
+    ("maven", "co.elastic.clients"): "Elasticsearch",
+}
+# Authentication, HTTP hardening and output or input sanitizing. Shown by package name.
+SECURITY_LIBRARIES = {
+    "npm": {
+        "argon2", "bcrypt", "bcryptjs", "cors", "csurf", "dompurify", "express-ipfilter", "express-jwt",
+        "express-rate-limit", "express-session", "express-validator", "helmet",
+        "isomorphic-dompurify", "jose", "jsonwebtoken", "jwt-decode", "next-auth", "openid-client",
+        "otplib", "passport", "sanitize-html",
+    },
+    "python": {
+        "argon2-cffi", "authlib", "bcrypt", "bleach", "defusedxml", "django-allauth",
+        "django-cors-headers", "flask-cors", "flask-limiter", "flask-login", "nh3", "passlib",
+        "pyjwt", "python-jose", "slowapi",
+    },
+    "maven": {
+        "com.auth0", "com.nimbusds", "io.jsonwebtoken", "org.keycloak",
+        "org.owasp.encoder", "org.owasp.esapi", "org.springframework.security",
+        "org.springframework.boot:spring-boot-starter-security",
+        "org.springframework.boot:spring-boot-starter-oauth2-client",
+        "org.springframework.boot:spring-boot-starter-oauth2-resource-server",
+    },
+    "go": {
+        "github.com/coreos/go-oidc/v3", "github.com/golang-jwt/jwt/v4", "github.com/golang-jwt/jwt/v5",
+        "github.com/microcosm-cc/bluemonday", "golang.org/x/crypto", "golang.org/x/oauth2",
+    },
+    "php": {"firebase/php-jwt", "laravel/passport", "laravel/sanctum", "symfony/security-bundle"},
+}
+STACK_MANIFESTS = {"package.json", "composer.json", "pyproject.toml", "pom.xml", "go.mod"} | GRADLE_BUILD_FILES
 TEST_TOOLS = {
     ("npm", "jest"): "Jest",
     ("npm", "mocha"): "Mocha",
@@ -425,6 +535,8 @@ RUNTIME_NAMES = {
     "debian": "Debian",
     "ubuntu": "Ubuntu",
 }
+# Declared in manifests only, without an end-of-life entry.
+RUNTIME_LABELS = {**RUNTIME_NAMES, "java": "Java", "go": "Go"}
 # First version with upstream support, fixed per release of this table. Comparing
 # with today's date would make the same sources give a different result (REQ-01).
 EOL_BELOW = {
@@ -689,6 +801,182 @@ def pyproject_packages(text):
                 yield "python", python_name(match[1]), number
 
 
+DEV_REQUIREMENTS = re.compile(r"dev|test|lint|doc", re.I)
+PYTHON_REQUIREMENT = re.compile(r"\s*([A-Za-z0-9][\w.-]{0,200})\s*(?:\[[^\]]{0,200}\])?\s*([^;)#]{0,100})")
+GRADLE_BOOT = re.compile(
+    r"""org\.springframework\.boot['"]\s*\)?\s*version\s*\(?\s*['"]([\w.-]{1,40})['"]"""
+)
+GRADLE_DEPENDENCY = re.compile(r"""['"]([\w.-]{1,200}:[\w.-]{1,200})(?::([^'"\n]{0,100}))?['"]""")
+POM_BOOT = re.compile(
+    r"<artifactId>\s*spring-boot-(?:starter-parent|dependencies)\s*</artifactId>"
+    r"\s*<version>\s*([^<\s]{1,100})\s*<"
+)
+DECLARED_MAJOR = re.compile(r"(>=|>|\^|~>|~=|~|===?|v)?\s*v?(\d{1,4})(?:\.(\d{1,4}))?(?![\w:@/])")
+
+
+def major_version(value):
+    """Declared major version, major.minor below 1.0, 'N+' for an open lower bound, else None."""
+    text = value.strip() if isinstance(value, str) else ""
+    match = DECLARED_MAJOR.match(text)
+    if not match:
+        return None
+    number = f"0.{match[3]}" if match[2] == "0" and match[3] else match[2]
+    return number + ("+" if match[1] in {">=", ">"} and "<" not in text else "")
+
+
+def xml_value(text, tag):
+    match = re.search(rf"<{re.escape(tag)}>\s*([^<\s]{{1,200}})\s*</", text)
+    return match and match[1]
+
+
+def without_xml_comments(text):
+    # A lazy pattern over many unclosed comments would be quadratic.
+    head, *comments = text.split("<!--")
+    return head + "".join(part.partition("-->")[2] for part in comments)
+
+
+def pom_property(text, value):
+    match = re.fullmatch(r"\$\{([\w.-]{1,100})\}", value or "")
+    return xml_value(text, match[1]) if match else value
+
+
+def declared_boot_version(path, text):
+    """Spring Boot version of a parent, imported BOM or Gradle plugin; it also applies to modules."""
+    name = Path(path).name
+    if name == "pom.xml":
+        text = without_xml_comments(text)
+        match = POM_BOOT.search(text)
+        return match and pom_property(text, match[1])
+    match = GRADLE_BOOT.search(text) if name in GRADLE_BUILD_FILES else None
+    return match and match[1]
+
+
+def used_packages(path, text):
+    """(ecosystem, package, version or None, development only) without managed or commented entries."""
+    name = Path(path).name
+    if name in {"package.json", "composer.json"}:
+        manifest = document(text) or {}
+        ecosystem, fields = (
+            ("npm", ("dependencies", "optionalDependencies", "devDependencies"))
+            if name == "package.json"
+            else ("php", ("require", "require-dev"))
+        )
+        for field in fields:
+            values = manifest.get(field)
+            for package, version in values.items() if isinstance(values, dict) else ():
+                yield ecosystem, package, version, "dev" in field
+    elif name.startswith("requirements") and Path(path).suffix == ".txt":
+        development = bool(DEV_REQUIREMENTS.search(name.removeprefix("requirements")))
+        for _, value in logical_lines(text):
+            match = PYTHON_REQUIREMENT.match(value)
+            if match:
+                yield "python", python_name(match[1]), match[2], development
+    elif name == "pyproject.toml":
+        try:
+            manifest = tomllib.loads(text)
+        except (ValueError, RecursionError):
+            return
+        project, tool = manifest.get("project"), manifest.get("tool")
+        rows = project.get("dependencies") if isinstance(project, dict) else None
+        for value in rows if isinstance(rows, list) else ():
+            match = PYTHON_REQUIREMENT.match(value) if isinstance(value, str) else None
+            if match:
+                yield "python", python_name(match[1]), match[2], False
+        poetry = tool.get("poetry") if isinstance(tool, dict) else None
+        rows = poetry.get("dependencies") if isinstance(poetry, dict) else None
+        for package, value in rows.items() if isinstance(rows, dict) else ():
+            version = value.get("version") if isinstance(value, dict) else value
+            yield "python", python_name(package), version, False
+    elif name == "pom.xml":
+        text = without_xml_comments(text)
+        start = text.find("<dependencyManagement>")
+        end = text.find("</dependencyManagement>", start) if start >= 0 else -1
+        used = text[:start] + text[end:] if end >= 0 else text
+        for chunk in used.split("<dependency>")[1:]:
+            chunk = chunk.split("</dependency>", 1)[0]
+            group, artifact = xml_value(chunk, "groupId"), xml_value(chunk, "artifactId")
+            if group and artifact:
+                version = pom_property(text, xml_value(chunk, "version"))
+                yield "maven", f"{group}:{artifact}", version, xml_value(chunk, "scope") == "test"
+    elif name in GRADLE_BUILD_FILES:
+        for line in text.splitlines():
+            if not COMMENT_LINE.match(line):
+                for match in GRADLE_DEPENDENCY.finditer(line):
+                    yield "maven", match[1], match[2], line.strip().lower().startswith("test")
+    elif name == "go.mod":
+        for match in re.finditer(r"(?m)^[ \t]*(?:require[ \t]+)?([\w.~-]+(?:/[\w.~-]+)+)[ \t]+(v[\w.+-]+)", text):
+            yield "go", match[1], match[2], False
+
+
+def lookup(table, ecosystem, package):
+    """Table names for a package; Maven coordinates also match by group."""
+    keys = dict.fromkeys(((ecosystem, package), (ecosystem, package.split(":")[0])))
+    return [table[key] for key in keys if key in table]
+
+
+def technology_stack(manifests, paths, budget):
+    """Declared frontend and backend frameworks, databases and security libraries, and what the rules read."""
+    sides = {"frontend": {}, "backend": {}}
+    databases, libraries = set(), set()
+    boot_versions = {}
+    for path, text in manifests.items():
+        budget.check()
+        version = declared_boot_version(path, text)
+        if version:
+            boot_versions[str(Path(path).parent)] = version
+
+    def boot_version(path):
+        folders = map(str, Path(path).parents)
+        return next((boot_versions[folder] for folder in folders if folder in boot_versions), None)
+
+    for path, text in manifests.items():
+        for ecosystem, package, version, development in used_packages(path, text):
+            budget.check()
+            for name in lookup(FRAMEWORKS, ecosystem, package):
+                shown = ("frontend", "backend") if name in BOTH_SIDES else (
+                    ("frontend",) if name in FRONTEND else ("backend",)
+                )
+                declared = version
+                if name == "Spring Boot":
+                    declared = version or boot_version(path)
+                elif package.startswith("org.springframework.boot"):
+                    declared = None  # A starter carries Spring Boot's version, not the library's.
+                for side in shown:
+                    # Bundled UI frameworks are often development dependencies; servers there are tooling.
+                    if development and side == "backend":
+                        continue
+                    row = {"name": name, "version": major_version(declared), "file": path}
+                    sides[side].setdefault((name, row["version"], str(Path(path).parent)), row)
+            if not development:
+                databases.update(lookup(DATABASES, ecosystem, package))
+                known = SECURITY_LIBRARIES.get(ecosystem, ())
+                if package in known or package.split(":")[0] in known:
+                    libraries.add(package.split(":")[-1])
+
+    # One entry per name and version; modules that repeat it are counted.
+    rows = {}
+    for side, entries in sides.items():
+        grouped = {}
+        for (name, version, _), row in entries.items():
+            grouped.setdefault((name, version), {**row, "occurrences": 0})["occurrences"] += 1
+        rows[side] = sorted(grouped.values(), key=lambda row: (row["name"].lower(), row["version"] or ""))
+    suffixes = Counter(Path(path).suffix.lower() for path in paths if origin(path) in OWN_CODE)
+    ruled = JS_EXTENSIONS | BRACE_EXTENSIONS | {".py"}
+    return {
+        "interpretation": "Declared in manifests; actual use is not verified. Only technologies in the bundled tables are named.",
+        **rows,
+        "databases": sorted(databases),
+        "security_libraries": sorted(libraries, key=str.lower),
+        "languages_with_rules": sorted({LANGUAGES[s] for s in suffixes if s in ruled}),
+        "languages_without_rules": sorted(
+            {LANGUAGES[s] for s in suffixes if s in UNSUPPORTED_CODE_EXTENSIONS and s in LANGUAGES}
+        ),
+        "routes_not_read": sorted(
+            {row["name"] for row in rows["backend"]} - ROUTES_READ - NO_ROUTES
+        ),
+    }
+
+
 def runtime_rows(path, text):
     """(runtime, shown version, single release line or None, line number)."""
     name = Path(path).name
@@ -706,6 +994,19 @@ def runtime_rows(path, text):
             release = PYTHON_LINE.fullmatch(match[1])
             line = text.count("\n", 0, match.start()) + 1
             yield "python", match[1], release and release[1], line
+    elif name == "go.mod":
+        match = re.search(r"(?m)^go[ \t]+(\d{1,4}\.\d{1,4})", text)
+        if match:
+            yield "go", match[1], None, text.count("\n", 0, match.start()) + 1
+    elif name == "pom.xml" or name in GRADLE_BUILD_FILES:
+        match = re.search(
+            r"<(?:java\.version|maven\.compiler\.release)>\s*(?:1\.)?(\d{1,2})\s*<"
+            if name == "pom.xml"
+            else r"JavaLanguageVersion\.of\(\s*(\d{1,2})\s*\)",
+            text,
+        )
+        if match:
+            yield "java", match[1], None, text.count("\n", 0, match.start()) + 1
     elif Path(path).suffix.lower() in {".yml", ".yaml"} or container_build_file(name):
         pattern = DOCKER_FROM if container_build_file(name) else YAML_IMAGE
         for number, line in enumerate(text.splitlines(), 1):
@@ -733,7 +1034,7 @@ def repository_overview(files, paths, listed, budget):
     """Technologies, files and development signals from sources already read."""
     own_paths = [path for path in paths if origin(path) in OWN_CODE]
     frameworks, test_tools, runtimes, risks = set(), set(), {}, {}
-    ai_sdks = set()
+    ai_sdks, manifests = set(), {}
     ci_steps, security_tools = set(), set()
     routes, route_types, route_kinds = 0, Counter(), Counter()
 
@@ -756,6 +1057,8 @@ def repository_overview(files, paths, listed, budget):
         if origin(path) not in OWN_CODE:
             continue
         text = files[path]["text"]
+        if Path(path).name in STACK_MANIFESTS or Path(path).name.startswith("requirements"):
+            manifests[path] = text
         if not files[path].get("fragment") and not files[path].get("fragments"):
             count, types, kinds = route_counts(path, text, budget)
             routes += count
@@ -764,8 +1067,7 @@ def repository_overview(files, paths, listed, budget):
         for ecosystem, package, line in declared_packages(path, text):
             key = (ecosystem, package)
             group = (ecosystem, package.split(":")[0])
-            if key in FRAMEWORKS or group in FRAMEWORKS:
-                frameworks.add(FRAMEWORKS.get(key) or FRAMEWORKS[group])
+            frameworks.update(lookup(FRAMEWORKS, ecosystem, package))
             if key in TEST_TOOLS or group in TEST_TOOLS:
                 test_tools.add(TEST_TOOLS.get(key) or TEST_TOOLS[group])
             if ai_package(ecosystem, package):
@@ -775,7 +1077,7 @@ def repository_overview(files, paths, listed, budget):
                 risk("dependency", package, INSECURE_PACKAGES[key], path, number)
         for runtime, version, release, line in runtime_rows(path, text):
             row = {
-                "runtime": RUNTIME_NAMES[runtime],
+                "runtime": RUNTIME_LABELS[runtime],
                 "version": version,
                 "file": path,
                 "line": line,
@@ -824,6 +1126,7 @@ def repository_overview(files, paths, listed, budget):
             "by_origin": dict(sorted(Counter(map(origin, paths)).items())),
         },
         "frameworks": sorted(frameworks),
+        "stack": technology_stack(manifests, paths, budget),
         "routes": {
             "total": routes,
             "by_type": dict(sorted(route_types.items())),
