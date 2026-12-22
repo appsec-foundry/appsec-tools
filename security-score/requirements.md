@@ -70,6 +70,9 @@ Tests pin the exact behavior.
   totals, HTTP methods and API kinds separately, recognizing supported GraphQL
   server registrations and inferring REST from API namespaces or JSON response
   handlers, with the inference marked and remaining HTTP declarations unclassified.
+  Name declared frontend and backend frameworks with their major version, databases
+  and security libraries separately, as declarations rather than proven use, and
+  state which application languages and framework routes the rules do not read.
   Only such a run collects them: any other scan does no extra file, Git or host API
   work and does not load this code.
   The overview never changes score, grade, findings or exit status.

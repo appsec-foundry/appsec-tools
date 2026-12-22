@@ -964,11 +964,28 @@ def risk_rows(risks):
     return rows
 
 
+def stack_row(rows, limit=8):
+    """'Angular 22 (frontend/)'; a manifest in the repository root needs no location."""
+    shown = []
+    for row in rows[:limit]:
+        text = safe(row["name"]) + (f" {safe(row['version'])}" if row["version"] else "")
+        folder = str(PurePosixPath(row["file"]).parent)
+        more = row["occurrences"] - 1
+        if folder != "." or more:
+            place = "root" if folder == "." else f"{safe(folder)}/"
+            text += f" ({place}{f', +{more} more' if more else ''})"
+        shown.append(text)
+    if len(rows) > limit:
+        shown.append(f"+{len(rows) - limit} more")
+    return ", ".join(shown)
+
+
 def overview_section(style, overview, *, concise=False):
     """Repository context above the topics; none of it reaches a score."""
     if not overview:
         return []
     development = overview["development"]
+    stack = overview.get("stack")
 
     def names(rows):
         return ", ".join(safe(name) for name in rows)
@@ -1007,7 +1024,15 @@ def overview_section(style, overview, *, concise=False):
         (
             ("Languages", counted(overview["languages"], "language", "files")),
             ("Files", f"{overview['files']['read']:,} read, {overview['files']['lines']:,} lines" if concise else file_row(overview["files"])),
-            ("Frameworks", names(overview["frameworks"])),
+            *(
+                (
+                    ("Frontend", stack_row(stack["frontend"])),
+                    ("Backend", stack_row(stack["backend"])),
+                    ("Databases", names(stack["databases"])),
+                    ("Security libs", names(stack["security_libraries"])),
+                )
+                if stack else (("Frameworks", names(overview["frameworks"])),)
+            ),
             ("Routes", route_summary),
             ("HTTP methods", route_methods),
             ("API types", route_kinds),
@@ -1015,6 +1040,14 @@ def overview_section(style, overview, *, concise=False):
             ("Test tools", names(overview["test_tools"])),
             ("Runtimes", runtimes),
             ("Package tools", names(overview["package_tools"])),
+            *(
+                (
+                    ("Rules cover", names(stack["languages_with_rules"])),
+                    ("No rules for", names(stack["languages_without_rules"])),
+                    ("Unread routes", names(stack["routes_not_read"])),
+                )
+                if stack else ()
+            ),
         ),
         "Technology",
         concise=concise,

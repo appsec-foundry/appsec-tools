@@ -3753,13 +3753,109 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(context["technology_risks"], [])
         details = " ".join(cli.render(result, details=True).split())
         self.assertIn("Languages Python 2, TypeScript 2", details)
-        self.assertIn("Frameworks Django, Express, Spring Boot", details)
+        self.assertIn("Backend Django 5, Express 4, Spring Boot", details)
+        self.assertIn("Rules cover Python, TypeScript", details)
+        self.assertIn("Unread routes Django", details)
         self.assertIn("Technology risks: none recognized", details)
 
     def overview_of(self, path, text):
         return overview.repository_overview(
             {path: {"text": text}}, [path], True, sources.Budget()
         )
+
+    def stack_of(self, files):
+        return overview.repository_overview(
+            {path: {"text": text} for path, text in files.items()}, list(files), True, sources.Budget()
+        )["stack"]
+
+    def test_stack_separates_frontend_backend_databases_and_security(self):
+        stack = self.stack_of({
+            "package.json": '{"dependencies":{"express":"^4.21.0","sqlite3":"5","helmet":"^4","left-pad":"1"}}',
+            "frontend/package.json": '{"dependencies":{"@angular/core":"^17.0.2"},"devDependencies":{"svelte":"5"}}',
+            "web/package.json": '{"dependencies":{"next":"14.1.0"}}',
+            "src/app.php": "<?php",
+        })
+        rows = {side: [(r["name"], r["version"], r["file"]) for r in stack[side]] for side in ("frontend", "backend")}
+        self.assertEqual(rows["frontend"], [
+            ("Angular", "17", "frontend/package.json"), ("Next.js", "14", "web/package.json"),
+            ("Svelte", "5", "frontend/package.json"),
+        ])
+        self.assertEqual(rows["backend"], [
+            ("Express", "4", "package.json"), ("Next.js", "14", "web/package.json"),
+        ])
+        self.assertEqual(stack["databases"], ["SQLite"])
+        self.assertEqual(stack["security_libraries"], ["helmet"])
+        self.assertEqual(stack["languages_without_rules"], ["PHP"])
+        self.assertEqual(stack["routes_not_read"], ["Next.js"])
+        self.assertNotIn("left-pad", json.dumps(stack))
+
+    def test_stack_reads_spring_boot_version_from_parent_module(self):
+        starter = ("<dependency><groupId>org.springframework.boot</groupId>"
+                   "<artifactId>spring-boot-starter-{}</artifactId></dependency>")
+        module = "<project>" + starter.format("web") + starter.format("thymeleaf") + "</project>"
+        files = {
+            "pom.xml": "<parent><groupId>org.springframework.boot</groupId>"
+                       "<artifactId>spring-boot-starter-parent</artifactId><version>3.2.1</version></parent>"
+                       "<properties><java.version>17</java.version></properties>",
+            "api/pom.xml": module,
+            "admin/pom.xml": module,
+        }
+        stack = self.stack_of(files)
+        self.assertEqual([(r["name"], r["version"], r["occurrences"]) for r in stack["backend"]],
+                         [("Spring Boot", "3", 2)])
+        self.assertEqual([(r["name"], r["version"]) for r in stack["frontend"]], [("Thymeleaf", None)])
+        runtimes = self.overview_of("pom.xml", files["pom.xml"])["runtimes"]
+        self.assertEqual([(r["runtime"], r["version"]) for r in runtimes], [("Java", "17")])
+
+    def test_stack_reads_other_manifests(self):
+        for path, text, expected in (
+            ("build.gradle.kts", 'id("org.springframework.boot") version "3.4.0"\n'
+             'implementation("org.springframework.boot:spring-boot-starter-web")', ("Spring Boot", "3")),
+            ("pyproject.toml", '[project]\ndependencies = [\n "Django>=4.2,<5",\n]', ("Django", "4")),
+            ("pyproject.toml", '[tool.poetry.dependencies]\nfastapi = {version = "^0.110"}', ("FastAPI", "0.110")),
+            ("requirements.txt", "flask[async]>=3  # web\n", ("Flask", "3+")),
+            ("go.mod", "module x\nrequire (\n\tgithub.com/gin-gonic/gin v1.10.0\n)", ("Gin", "1")),
+            ("composer.json", '{"require":{"laravel/framework":"^11.0"}}', ("Laravel", "11")),
+        ):
+            with self.subTest(path=path, expected=expected):
+                self.assertEqual([(r["name"], r["version"]) for r in self.stack_of({path: text})["backend"]],
+                                 [expected])
+
+    def test_stack_ignores_test_managed_commented_and_example_declarations(self):
+        h2 = ("<dependency><groupId>com.h2database</groupId><artifactId>h2</artifactId>"
+              "<scope>test</scope></dependency>")
+        web = ("<dependency><groupId>org.springframework.boot</groupId>"
+               "<artifactId>spring-boot-starter-web</artifactId></dependency>")
+        stack = self.stack_of({
+            "package.json": '{"devDependencies":{"express":"4","sqlite3":"5","helmet":"1"}}',
+            "requirements-dev.txt": "flask\n",
+            "pom.xml": f"<dependencyManagement>{web}</dependencyManagement>{h2}<!-- {web} -->",
+            "build.gradle": "testImplementation 'com.h2database:h2:2.2'\n// implementation 'io.ktor:x:1'\n",
+            "tests/app/package.json": '{"dependencies":{"koa":"2"}}',
+        })
+        for key in ("frontend", "backend", "databases", "security_libraries"):
+            self.assertEqual(stack[key], [], key)
+
+    def test_stack_tolerates_malformed_and_hostile_manifests(self):
+        started = time.monotonic()
+        stack = self.stack_of({
+            "a/package.json": '{"dependencies":["express"]}',
+            "b/package.json": '{"dependencies":{"express":{"x":1},"react":"${v}","vue":"npm:vue@3"}}',
+            "c/pyproject.toml": "[project\n",
+            "d/pyproject.toml": "project = 1\ntool = 2",
+            "e/pom.xml": "--><!--" * 60_000,
+            "f/pom.xml": "<dependency>" * 40_000,
+            "g/pom.xml": "<dependencyManagement>",
+            "h/composer.json": "[]",
+        })
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual([(r["name"], r["version"]) for r in stack["frontend"] + stack["backend"]],
+                         [("React", None), ("Vue", None), ("Express", None)])
+
+    def test_stack_tables_name_known_sides(self):
+        names = set(overview.FRAMEWORKS.values())
+        for group in (overview.FRONTEND, overview.BOTH_SIDES, overview.ROUTES_READ, overview.NO_ROUTES):
+            self.assertLessEqual(group, names)
 
     def test_route_counts_recognize_http_methods_and_websockets_without_paths(self):
         text = '''
