@@ -513,6 +513,50 @@ def assess(result, files, budget):
     return result
 
 
+# What can rate an area, in the words of the console report.
+RATED_FROM = {
+    "architecture": "a request value followed into a database query within one handler, or explicit container isolation",
+    "identity": "token validation, password storage, cookie, CORS or CSRF settings, or access rules",
+    "data": "database queries, code or command execution, deserialization, output encoding, cryptography or secrets",
+    "dependencies": "pinned images or CI actions, package sources, enforced lockfiles or CI steps",
+    "deployment": "TLS verification, debug or diagnostic settings, or public Terraform resources",
+    "ai": "handling of model output, model conversations, MCP servers or agent permissions",
+}
+
+
+def unrated_reasons(row, result):
+    """Why an applicable area has no number: what would rate it and what was in the way."""
+    from score_reporting import plural
+
+    gaps = row["gaps"]
+    if any(gap.startswith("Only a subset") for gap in gaps):
+        return ["Only a subset of checks was selected; none of them rates this area."]
+    unread = any(check["area"] == "coverage" and has_unknown(check) for check in result["checks"])
+    if row["id"] == "ai" and not any(
+        check["area"] == "ai" and check["status"] != "not_applicable" for check in result["checks"]
+    ):
+        return ["No AI use was recognized, but part of the application source could not be checked."
+                if unread else "Not enough evidence to tell whether AI is used."]
+    lines = [f"Needs at least one of: {RATED_FROM[row['id']]}. None could be rated."]
+    unresolved = sorted({
+        name.replace("-", " ") if name.islower() else name
+        for gap in gaps for name in [gap.partition(":")[0]]
+        if gap.endswith((": unresolved check", "request-to-database flow requires review", "unresolved container design"))
+    })
+    if unresolved:
+        lines.append(f"Found, but unclear without manual review: {', '.join(map(safe, unresolved))}.")
+    if row["id"] == "architecture" and "query binding" not in unresolved:
+        calls = result.get("architecture", {}).get("sql_queries", {}).get("calls", 0)
+        if calls:
+            lines.append(f"{plural(calls, 'query call')} recognized, but not rated here: "
+                         "no request value was followed into a query.")
+    if row["id"] == "identity":
+        lines.append("Access to individual resources always needs manual review.")
+    if unread and row["id"] in {"architecture", "identity", "data"}:
+        lines.append("Part of the application source could not be checked.")
+    return lines
+
+
 def partial_causes(subscores):
     """Why an overall value is only indicative, most decisive cause first."""
     applicable = [s for s in subscores if s["applicable"]]
@@ -626,12 +670,8 @@ def render(result, details=False, style=None):
         if not row["applicable"]:
             lines += note(style, row["reason"])
         elif row["score"] is None:
-            reason = {
-                "architecture": "No sufficient evidence from the supported data-access and isolation checks.",
-                "identity": "Access permissions need manual review.",
-                "ai": "Not enough evidence to rate AI controls.",
-            }.get(row["id"], "Not enough evidence to rate this area.")
-            lines += note(style, reason)
+            for reason in unrated_reasons(row, result):
+                lines += note(style, reason)
         if row["id"] == "ai":
             lines += ai_profile(style, result["checks"], concise=True)
         elif row["id"] == "identity":

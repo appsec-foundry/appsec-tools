@@ -222,7 +222,10 @@ def route_counts(path, text, budget):
     return total, counts, kinds
 
 
-SPRING_MAPPING = re.compile(r"@(Get|Post|Put|Delete|Patch|Request)Mapping\b")
+SPRING_MAPPING = re.compile(
+    r"@(?:org\.springframework\.web\.bind\.annotation\.)?"
+    r"(Get|Post|Put|Delete|Patch|Request)Mapping\b"
+)
 SPRING_ANNOTATIONS = re.compile(r"(?:\s*@[\w.]+(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?)*\s*")
 SPRING_TYPE = re.compile(r"\b(?:class|interface|object|record|enum)\b")
 
@@ -492,6 +495,12 @@ SECURITY_LIBRARIES = {
         "github.com/microcosm-cc/bluemonday", "golang.org/x/crypto", "golang.org/x/oauth2",
     },
     "php": {"firebase/php-jwt", "laravel/passport", "laravel/sanctum", "symfony/security-bundle"},
+}
+# npm packages that say on their own where they run; for others the manifest's frameworks decide.
+BROWSER_LIBRARIES = {"dompurify", "jwt-decode"}
+SERVER_LIBRARIES = {
+    "argon2", "bcrypt", "cors", "csurf", "express-ipfilter", "express-jwt", "express-rate-limit",
+    "express-session", "express-validator", "helmet", "passport",
 }
 STACK_MANIFESTS = {"package.json", "composer.json", "pyproject.toml", "pom.xml", "go.mod"} | GRADLE_BUILD_FILES
 TEST_TOOLS = {
@@ -914,10 +923,22 @@ def lookup(table, ecosystem, package):
     return [table[key] for key in keys if key in table]
 
 
+def library_side(ecosystem, package, frontend, backend):
+    """Where a security library runs, given which frameworks its manifest declares."""
+    if ecosystem != "npm" or package in SERVER_LIBRARIES:
+        return "backend"
+    if package in BROWSER_LIBRARIES:
+        return "frontend"
+    if frontend != backend:
+        return "frontend" if frontend else "backend"
+    return "other"
+
+
 def technology_stack(manifests, paths, budget):
     """Declared frontend and backend frameworks, databases and security libraries, and what the rules read."""
     sides = {"frontend": {}, "backend": {}}
-    databases, libraries = set(), set()
+    databases = set()
+    libraries = {"frontend": set(), "backend": set(), "other": set()}
     boot_versions = {}
     for path, text in manifests.items():
         budget.check()
@@ -930,6 +951,7 @@ def technology_stack(manifests, paths, budget):
         return next((boot_versions[folder] for folder in folders if folder in boot_versions), None)
 
     for path, text in manifests.items():
+        declared_sides, security = set(), []
         for ecosystem, package, version, development in used_packages(path, text):
             budget.check()
             for name in lookup(FRAMEWORKS, ecosystem, package):
@@ -945,13 +967,17 @@ def technology_stack(manifests, paths, budget):
                     # Bundled UI frameworks are often development dependencies; servers there are tooling.
                     if development and side == "backend":
                         continue
+                    declared_sides.add(side)
                     row = {"name": name, "version": major_version(declared), "file": path}
                     sides[side].setdefault((name, row["version"], str(Path(path).parent)), row)
             if not development:
                 databases.update(lookup(DATABASES, ecosystem, package))
                 known = SECURITY_LIBRARIES.get(ecosystem, ())
                 if package in known or package.split(":")[0] in known:
-                    libraries.add(package.split(":")[-1])
+                    security.append((ecosystem, package))
+        for ecosystem, package in security:
+            side = library_side(ecosystem, package, "frontend" in declared_sides, "backend" in declared_sides)
+            libraries[side].add(package.split(":")[-1])
 
     # One entry per name and version; modules that repeat it are counted.
     rows = {}
@@ -966,7 +992,10 @@ def technology_stack(manifests, paths, budget):
         "interpretation": "Declared in manifests; actual use is not verified. Only technologies in the bundled tables are named.",
         **rows,
         "databases": sorted(databases),
-        "security_libraries": sorted(libraries, key=str.lower),
+        "security_libraries": sorted(set().union(*libraries.values()), key=str.lower),
+        "security_libraries_by_side": {
+            side: sorted(names, key=str.lower) for side, names in libraries.items()
+        },
         "languages_with_rules": sorted({LANGUAGES[s] for s in suffixes if s in ruled}),
         "languages_without_rules": sorted(
             {LANGUAGES[s] for s in suffixes if s in UNSUPPORTED_CODE_EXTENSIONS and s in LANGUAGES}

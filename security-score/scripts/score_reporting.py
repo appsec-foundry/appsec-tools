@@ -612,9 +612,14 @@ def architecture_profile(style, architecture, *, concise=False):
             style, "Profile unavailable: architecture observation did not complete."
         )
 
+    def technology(row):
+        # The Maven group adds length, not information; structured output keeps it.
+        name = safe(row["technology"])
+        return name.rpartition(":")[2] if concise else name
+
     def grouped(groups):
         return ", ".join(
-            f"{label} ({', '.join(sorted({safe(row['technology']) for row in rows}))})"
+            f"{label} ({', '.join(sorted({technology(row) for row in rows}))})"
             for label, rows in groups
             if rows
         )
@@ -931,15 +936,17 @@ def history_rows(history, *, width=None):
     )
     if history["latest_commit"]:
         summary += f"; latest {safe(history['latest_commit'])}"
-    if width is not None and len(summary) > width:
-        summary = [
-            f"last {plural(history['commits'], 'commit')} on {safe(history['ref'])}:",
-            f"{history['with_request_marker']} with a pull/merge request marker,",
-            f"{plural(history['other_merges'], 'other merge')}, "
-            f"{history['without_marker']} without marker;",
-            plural(history['authors'], 'author')
-            + (f"; latest {safe(history['latest_commit'])}" if history['latest_commit'] else ""),
+    if width is not None:
+        merges = history["other_merges"]
+        parts = [
+            f"last {plural(history['commits'], 'commit')} on {safe(history['ref'])}: "
+            f"{history['with_request_marker']} with a pull/merge request marker"
+            + (f", {plural(merges, 'other merge')}" if merges else ""),
+            plural(history["authors"], "author")
+            + (f", latest {safe(history['latest_commit'])}" if history["latest_commit"] else ""),
         ]
+        joined = "; ".join(parts)
+        summary = joined if len(joined) <= width else [parts[0] + ";", parts[1]]
     branches = history["branches"]
     return (
         ("Branches", "" if branches is None else str(branches)),
@@ -978,6 +985,56 @@ def stack_row(rows, limit=8):
     if len(rows) > limit:
         shown.append(f"+{len(rows) - limit} more")
     return ", ".join(shown)
+
+
+def stack_sections(style, overview, stack, runtimes, routes):
+    """The technology stack first, then the code; gaps appear only where there are some."""
+
+    def names(rows):
+        return ", ".join(safe(name) for name in rows)
+
+    frontend, backend = stack_row(stack["frontend"]), stack_row(stack["backend"])
+    known = frontend or backend
+    route_summary, route_methods, route_kinds = routes
+    if not overview.get("routes", {}).get("total"):
+        # A bare zero reads like an application without endpoints.
+        route_summary = (
+            "none recognized; may be generated or declared in a form the tool does not read"
+            if backend else ""
+        )
+    libraries = [
+        f"{side.capitalize()}: {names(rows)}"
+        for side, rows in stack["security_libraries_by_side"].items() if rows
+    ]
+    gaps = [f"{safe(name)} (no rules)" for name in stack["languages_without_rules"]]
+    gaps += [f"{safe(name)} routes" for name in stack["routes_not_read"]]
+    files = overview["files"]
+    return profile_rows(
+        style,
+        (
+            ("Frontend", frontend or (known and "none recognized")),
+            ("Backend", backend or (known and "none recognized")),
+            ("Databases", names(stack["databases"])),
+            ("Security libs", libraries),
+            ("AI SDKs", names(overview.get("ai_sdks", []))),
+            ("Runtimes", runtimes),
+            ("Build and test", names([*overview["package_tools"], *overview["test_tools"]])),
+        ),
+        "Technology stack",
+        concise=True,
+    ) + profile_rows(
+        style,
+        (
+            ("Languages", counted(overview["languages"], "language", "files")),
+            ("Files", f"{files['read']:,} read, {files['lines']:,} lines"),
+            ("Routes", route_summary),
+            ("HTTP methods", route_methods),
+            ("API types", route_kinds),
+            ("Not checked", ", ".join(gaps)),
+        ),
+        "Code",
+        concise=True,
+    )
 
 
 def overview_section(style, overview, *, concise=False):
@@ -1019,39 +1076,44 @@ def overview_section(style, overview, *, concise=False):
             for kind, count in routes.get("by_kind", {}).items()
         )
     lines = ["", style.paint("Overview", "bold")]
-    lines += profile_rows(
-        style,
-        (
-            ("Languages", counted(overview["languages"], "language", "files")),
-            ("Files", f"{overview['files']['read']:,} read, {overview['files']['lines']:,} lines" if concise else file_row(overview["files"])),
-            *(
-                (
-                    ("Frontend", stack_row(stack["frontend"])),
-                    ("Backend", stack_row(stack["backend"])),
-                    ("Databases", names(stack["databases"])),
-                    ("Security libs", names(stack["security_libraries"])),
-                )
-                if stack else (("Frameworks", names(overview["frameworks"])),)
+    if concise and stack:
+        lines += stack_sections(
+            style, overview, stack, runtimes, (route_summary, route_methods, route_kinds)
+        )
+    else:
+        lines += profile_rows(
+            style,
+            (
+                ("Languages", counted(overview["languages"], "language", "files")),
+                ("Files", f"{overview['files']['read']:,} read, {overview['files']['lines']:,} lines" if concise else file_row(overview["files"])),
+                *(
+                    (
+                        ("Frontend", stack_row(stack["frontend"])),
+                        ("Backend", stack_row(stack["backend"])),
+                        ("Databases", names(stack["databases"])),
+                        ("Security libs", names(stack["security_libraries"])),
+                    )
+                    if stack else (("Frameworks", names(overview["frameworks"])),)
+                ),
+                ("Routes", route_summary),
+                ("HTTP methods", route_methods),
+                ("API types", route_kinds),
+                ("AI SDKs", names(overview.get("ai_sdks", []))),
+                ("Test tools", names(overview["test_tools"])),
+                ("Runtimes", runtimes),
+                ("Package tools", names(overview["package_tools"])),
+                *(
+                    (
+                        ("Rules cover", names(stack["languages_with_rules"])),
+                        ("No rules for", names(stack["languages_without_rules"])),
+                        ("Unread routes", names(stack["routes_not_read"])),
+                    )
+                    if stack else ()
+                ),
             ),
-            ("Routes", route_summary),
-            ("HTTP methods", route_methods),
-            ("API types", route_kinds),
-            ("AI SDKs", names(overview.get("ai_sdks", []))),
-            ("Test tools", names(overview["test_tools"])),
-            ("Runtimes", runtimes),
-            ("Package tools", names(overview["package_tools"])),
-            *(
-                (
-                    ("Rules cover", names(stack["languages_with_rules"])),
-                    ("No rules for", names(stack["languages_without_rules"])),
-                    ("Unread routes", names(stack["routes_not_read"])),
-                )
-                if stack else ()
-            ),
-        ),
-        "Technology",
-        concise=concise,
-    )
+            "Technology",
+            concise=concise,
+        )
     if risks:
         lines += profile_rows(style, risks, "Technology risks", concise=concise,
                               value_style="yellow")

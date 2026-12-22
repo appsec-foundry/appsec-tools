@@ -94,7 +94,8 @@ scan does not load this code, reads no Git history and sends no extra API reques
 
 | Block | Content |
 | --- | --- |
-| Technology | Languages, files by kind, frontend and backend frameworks with declared major version, databases, security libraries, route totals, HTTP methods and API types, test tools, declared runtimes, package tools, languages with and without rules |
+| Technology stack | Frontend and backend frameworks with declared major version, databases, security libraries, AI SDKs, declared runtimes, package and test tools |
+| Code | Languages, files read, route totals, HTTP methods and API types, and `Not checked`: languages without rules and frameworks whose routes are not read |
 | Technology risks | Entries of a bundled list: dependencies that are insecure in every version or end of life, such as `node-serialize` or Log4j 1; runtimes and base images past end of life; DES, RC4, ECB mode and TLS below 1.2; Flash and Silverlight content |
 | Development | Branches, up to the last 100 commits with pull or merge request markers, merges, authors and latest date; CODEOWNERS and other process files; CI system, whether it runs on pull or merge requests and runs tests; quality and security tools |
 
@@ -112,10 +113,16 @@ the declared major version, not the installed one. Only entries of the bundled t
 appear, so this is no dependency list. Test and development dependencies count only
 for the frontend, where bundled UI frameworks are often declared. A folder in
 parentheses says where the manifest is, unless it is the repository root.
-`Rules cover` and `No rules for` list the application languages with and without
-source rules; `Unread routes` lists declared backend frameworks whose routes `Routes`
-does not count. Structured output has the same data under `overview.stack`;
+`Security libs` separates frontend and backend by package and by the frameworks in the
+same manifest; `Other` means the manifest does not tell. Structured output adds
+`overview.stack.security_libraries_by_side`.
+`Not checked` appears only when there is such a language or framework. Structured
+output has the same data under `overview.stack`, including the languages with rules;
 `overview.frameworks` keeps the plain list of names.
+
+`Routes` says `none recognized` when a backend framework is declared but no route is
+found, for example because controllers implement interfaces generated from an OpenAPI
+document. Structured output reports a total of 0.
 
 `Routes` counts recognized declarations in already-read source files, excluding
 tests, examples, dependencies and patch fragments. JavaScript/TypeScript recognizes

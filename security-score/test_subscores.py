@@ -584,7 +584,7 @@ class DetailPresentationTests(Invocation, unittest.TestCase):
         self.assertIn("\x1b[31m██████\x1b[0m", colored)
         self.assertIn("\x1b[2m░░░░\x1b[0m", colored)
 
-    def test_width_aware_runtime_and_history_rows_preserve_every_detail(self):
+    def test_width_aware_runtime_and_history_rows(self):
         _, result = self.invoke({"app.py": "eval(payload)\n"}, "--details")
         overview = result["overview"]
         overview["runtimes"] = [
@@ -605,7 +605,7 @@ class DetailPresentationTests(Invocation, unittest.TestCase):
                               f"({runtime['file']}:{runtime['line']})", normalized)
             self.assertIn("Branches 12", normalized)
             self.assertIn("last 9 commits on default branch: 0 with a pull/merge request marker, "
-                          "1 other merge, 8 without marker; 4 authors; latest 2026-10-23", normalized)
+                          "1 other merge; 4 authors, latest 2026-10-23", normalized)
             self.assertRegex(output, r"(?m)^ +Node\.js 24 \(Dockerfile:1\)$")
         self.assertEqual(before, json.dumps(result, sort_keys=True))
         overview["runtimes"] = overview["runtimes"][2:]
@@ -614,6 +614,52 @@ class DetailPresentationTests(Invocation, unittest.TestCase):
         short = score.render(result, details=True, style=Style(width=160))
         self.assertRegex(short, r"(?m)^ +Runtimes +Node\.js 24 \(Dockerfile:1\)$")
         self.assertRegex(short, r"(?m)^ +Commits +last 9 commits on HEAD: 0 with a pull/merge request marker")
+
+    def test_overview_starts_with_the_stack_and_names_only_real_gaps(self):
+        pom = ("<project><parent><groupId>org.springframework.boot</groupId>"
+               "<artifactId>spring-boot-starter-parent</artifactId><version>4.0.0</version></parent>"
+               "<dependencies><dependency><groupId>org.springframework.boot</groupId>"
+               "<artifactId>spring-boot-starter-web</artifactId></dependency>"
+               "<dependency><groupId>org.postgresql</groupId><artifactId>postgresql</artifactId></dependency>"
+               "</dependencies></project>\n")
+        generated = "@RestController\nclass A implements ItemsApi { public Item get() { return null; } }\n"
+        _, result = self.invoke({"pom.xml": pom, "src/main/java/a/A.java": generated}, "--details")
+        output = score.render(result, details=True)
+        self.assertLess(output.index("Technology stack:"), output.index("Code:"))
+        self.assertRegex(output, r"(?m)^ +Frontend +none recognized$")
+        self.assertRegex(output, r"(?m)^ +Backend +Spring Boot 4$")
+        self.assertRegex(output, r"(?m)^ +Routes +none recognized; may be generated")
+        self.assertRegex(output, r"(?m)^ +Persistence +SQL \(postgresql\)$")
+        self.assertNotIn("Not checked", output)
+        self.assertEqual(result["overview"]["routes"]["total"], 0)
+        self.assertEqual([r["technology"] for r in result["architecture"]["persistence"]],
+                         ["org.postgresql:postgresql"])
+
+        _, result = self.invoke({"requirements.txt": "django==5.0\n", "app.py": "x = 1\n", "a.php": "<?php\n"}, "--details")
+        self.assertRegex(score.render(result, details=True),
+                         r"(?m)^ +Not checked +PHP \(no rules\), Django routes$")
+
+    def test_unrated_areas_say_what_would_rate_them(self):
+        self.assertEqual(set(assessment.RATED_FROM), {d["id"] for d in assessment.CONFIG["domains"]})
+        repository = ("interface R extends JpaRepository<X, Long> {\n"
+                      '  @Query("select x from X x where x.id = :id") X f(Long id);\n}\n')
+        _, result = self.invoke({"src/main/java/a/R.java": repository}, "--details")
+        self.assertIsNone(self.area(result, "architecture")["score"])
+        text = " ".join(score.render(result, details=True).split())
+        self.assertIn("Needs at least one of: a request value followed into a database query", text)
+        self.assertIn("1 query call recognized, but not rated here: no request value was followed into a query.", text)
+        self.assertNotIn("source could not be checked", text)
+
+        _, result = self.invoke({"a.php": "<?php\n"}, "--details")
+        text = " ".join(score.render(result, details=True).split())
+        self.assertIn("Part of the application source could not be checked.", text)
+        self.assertIn("No AI use was recognized, but part of the application source could not be checked.", text)
+        self.assertNotIn("not rated here", text)
+
+        _, result = self.invoke({"app.py": "cursor.execute(build_query())\n"}, "--details")
+        self.assertIsNone(self.area(result, "data")["score"])
+        text = " ".join(score.render(result, details=True).split())
+        self.assertIn("Found, but unclear without manual review: query binding.", text)
 
 
 class EndpointTests(Invocation, unittest.TestCase):

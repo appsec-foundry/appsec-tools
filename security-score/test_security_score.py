@@ -3785,6 +3785,7 @@ class ScoreTests(unittest.TestCase):
         ])
         self.assertEqual(stack["databases"], ["SQLite"])
         self.assertEqual(stack["security_libraries"], ["helmet"])
+        self.assertEqual(stack["security_libraries_by_side"], {"frontend": [], "backend": ["helmet"], "other": []})
         self.assertEqual(stack["languages_without_rules"], ["PHP"])
         self.assertEqual(stack["routes_not_read"], ["Next.js"])
         self.assertNotIn("left-pad", json.dumps(stack))
@@ -3852,7 +3853,21 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual([(r["name"], r["version"]) for r in stack["frontend"] + stack["backend"]],
                          [("React", None), ("Vue", None), ("Express", None)])
 
+    def test_stack_assigns_security_libraries_to_a_side(self):
+        def sides(path, dependencies):
+            text = json.dumps({"dependencies": dict.fromkeys(dependencies, "1")})
+            return self.stack_of({path: text})["security_libraries_by_side"]
+
+        self.assertEqual(sides("package.json", ["react", "jose", "helmet"]),
+                         {"frontend": ["jose"], "backend": ["helmet"], "other": []})
+        self.assertEqual(sides("package.json", ["express", "react", "jose", "dompurify"]),
+                         {"frontend": ["dompurify"], "backend": [], "other": ["jose"]})
+        self.assertEqual(sides("package.json", ["express", "jose"])["backend"], ["jose"])
+        self.assertEqual(sides("package.json", ["jose"])["other"], ["jose"])
+        self.assertEqual(self.stack_of({"requirements.txt": "pyjwt\n"})["security_libraries_by_side"]["backend"], ["pyjwt"])
+
     def test_stack_tables_name_known_sides(self):
+        self.assertLessEqual(overview.BROWSER_LIBRARIES | overview.SERVER_LIBRARIES, overview.SECURITY_LIBRARIES["npm"])
         names = set(overview.FRAMEWORKS.values())
         for group in (overview.FRONTEND, overview.BOTH_SIDES, overview.ROUTES_READ, overview.NO_ROUTES):
             self.assertLessEqual(group, names)
