@@ -137,8 +137,9 @@ counts as ALL.
 Java and Kotlin recognize Spring MVC and WebFlux `@GetMapping`, `@PostMapping`,
 `@PutMapping`, `@DeleteMapping`, `@PatchMapping` and `@RequestMapping` on methods.
 A class-level mapping is a path prefix, not a route. `@RequestMapping` takes its
-methods from `RequestMethod.X` and counts as ALL without them. Handlers in a
-`@RestController` or with `@ResponseBody` count as `REST (inferred)`. Go recognizes
+methods from `method`, as `RequestMethod.X` or a statically imported `X`, and counts
+as ALL without them. Mappings in a `@FeignClient` type are outbound calls and do
+not count. Handlers in a `@RestController` or with `@ResponseBody` count as `REST (inferred)`. Go recognizes
 `Handle`/`HandleFunc` with a literal path, including Go 1.22 patterns such as
 `"GET /items"`, and Gin, Echo, chi and Fiber method calls such as
 `r.GET("/items", h)`; `Any` and `All` count as ALL. Routers built from variables

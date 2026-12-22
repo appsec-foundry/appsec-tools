@@ -232,6 +232,12 @@ SPRING_TYPE = re.compile(r"\b(?:class|interface|object|record|enum)\b")
 
 SPRING_OPENING = re.compile(r"\s*\(")
 SPRING_HEAD = re.compile(r"[^({;=]*")
+SPRING_METHOD = re.compile(
+    r"\bmethod\s*=\s*(\{[^{}]*\}|\[[^\[\]]*\]|arrayOf\s*\([^()]*\)|[\w.]+)"
+)
+FEIGN_CLIENT = re.compile(
+    r"@(?:org\.springframework\.cloud\.(?:openfeign|netflix\.feign)\.)?FeignClient\b"
+)
 LITERAL_PATH = re.compile(r'"([^"\n]*)"')
 # Mapping arguments are short; the window keeps crafted nesting from going quadratic.
 MAPPING_WINDOW = 4096
@@ -245,23 +251,55 @@ def first_path(text, code, start, end):
     return ""
 
 
+def feign_spans(code, closings):
+    """Spans of @FeignClient types: their mappings describe outbound calls, not routes."""
+    spans, run_end = [], -1
+    for match in FEIGN_CLIENT.finditer(code):
+        if match.start() < run_end:
+            continue
+        end = match.end()
+        if opening := SPRING_OPENING.match(code, end):
+            close = closings.get(opening.end() - 1)
+            if close is None:
+                continue
+            end = close + 1
+        run_end = SPRING_ANNOTATIONS.match(code, end).end()
+        head = SPRING_HEAD.match(code, run_end, run_end + MAPPING_WINDOW)
+        # A second type keyword means the client has no body and the brace is not its own.
+        if (len(SPRING_TYPE.findall(head[0])) == 1 and head.end() in closings
+                and code[head.end()] == "{"):
+            spans.append((match.start(), closings[head.end()]))
+    return spans
+
+
 def spring_routes(text, code):
     """(methods, kind) per Spring MVC/WebFlux handler mapping in Java or Kotlin.
 
     A class-level mapping is a prefix, not a route; it only feeds REST inference.
+    Mappings of a Feign client are outbound calls and do not count.
     Every step stays linear in the file size, because files are untrusted.
     """
     rows, prefix = [], ""
     rest_controller = re.search(r"@RestController\b", code) is not None
-    closings, stack = {}, []
+    closings, parentheses, braces = {}, [], []
     for index, char in enumerate(code):
         if char == "(":
-            stack.append(index)
-        elif char == ")" and stack:
-            closings[stack.pop()] = index
+            parentheses.append(index)
+        elif char == ")" and parentheses:
+            closings[parentheses.pop()] = index
+        elif char == "{":
+            braces.append(index)
+        elif char == "}" and braces:
+            closings[braces.pop()] = index
+    clients = feign_spans(code, closings)
+    client = 0
     response_body = [m.start() for m in re.finditer(r"@ResponseBody", code)]
     run_end, run_type = -1, False
     for match in SPRING_MAPPING.finditer(code):
+        while client < len(clients) and clients[client][1] < match.start():
+            client += 1
+        if client < len(clients) and clients[client][0] < match.start():
+            continue
         end = match.end()
         arguments = ""
         if opening := SPRING_OPENING.match(code, end):
@@ -283,7 +321,10 @@ def spring_routes(text, code):
             prefix = path
             continue
         if match[1] == "Request":
-            methods = set(re.findall(r"RequestMethod\s*\.\s*([A-Z]+)", arguments)) & set(HTTP_METHODS) or {"ALL"}
+            # The constants may be qualified or statically imported.
+            declared = SPRING_METHOD.search(arguments)
+            names = re.findall(r"\b[A-Z]+\b", declared[1]) if declared else ()
+            methods = set(names) & set(HTTP_METHODS) or {"ALL"}
         else:
             methods = {match[1].upper()}
         nearest = bisect_left(response_body, max(0, match.start() - 400))

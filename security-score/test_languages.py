@@ -221,7 +221,11 @@ class BoundedWorkTests(unittest.TestCase):
             def check(self):
                 pass
 
-        for text in (self.fill("@GetMapping\n"), self.fill("@GetMapping("), self.nest("@GetMapping(", ")")):
+        for text in (self.fill("@GetMapping\n"), self.fill("@GetMapping("), self.nest("@GetMapping(", ")"),
+                     self.fill("@FeignClient\n"), self.fill("@FeignClient x "), self.fill("@FeignClient("),
+                     self.fill("@FeignClient interface A { @GetMapping void a(); }\n"),
+                     self.nest("@FeignClient interface A {", "}"),
+                     "@RequestMapping(" + self.fill("method = ") + ")"):
             with self.subTest(prefix=text[:20]):
                 started = time.monotonic()
                 route_counts(JAVA, text, Budget())
@@ -314,6 +318,43 @@ class IntegrationTests(Invocation, unittest.TestCase):
                 '@com.example.GetMapping("/y") Item y() { return null; } }\n')
         _, result = self.invoke({"src/main/java/a/C.java": code}, "--details")
         self.assertEqual(result["overview"]["routes"]["by_type"], {"GET": 1})
+
+    def route_types(self, path, code):
+        _, result = self.invoke({path: code}, "--details")
+        return result["overview"]["routes"]["by_type"]
+
+    def test_feign_client_mappings_are_not_routes(self):
+        java = "src/main/java/a/C.java"
+        client = ('@FeignClient(name = "stock", url = "${stock.url}")\n@RequestMapping("/api")\npublic interface Stock extends Base {\n'
+                  '  @GetMapping("/a") String a();\n  @PostMapping("/b") String b();\n}\n')
+        controller = '@RestController class C { @PutMapping("/c") void c() {} }\n'
+        self.assertEqual(self.route_types(java, client), {})
+        self.assertEqual(self.route_types(java, client + controller), {"PUT": 1})
+        self.assertEqual(self.route_types(java, controller + client), {"PUT": 1})
+        nested = ('@RestController class C { @FeignClient("x") interface X { @GetMapping("/a") String a(); }\n'
+                  '  @PutMapping("/c") void c() {} }\n')
+        self.assertEqual(self.route_types(java, nested), {"PUT": 1})
+        qualified = '@org.springframework.cloud.openfeign.FeignClient("x") interface X { @GetMapping("/a") String a(); }\n'
+        self.assertEqual(self.route_types(java, qualified), {})
+        enabled = '@EnableFeignClients @RestController class C { @GetMapping("/a") String a() { return ""; } }\n'
+        self.assertEqual(self.route_types(java, enabled), {"GET": 1})
+        bodiless = ('@FeignClient("x") interface X : Base\n\n'
+                    '@RestController class C { @GetMapping("/a") fun a() = "" }\n')
+        self.assertEqual(self.route_types("src/main/kotlin/a/C.kt", bodiless), {"GET": 1})
+
+    def test_request_mapping_methods_may_be_statically_imported(self):
+        java, kotlin = "src/main/java/a/C.java", "src/main/kotlin/a/C.kt"
+        for path, arguments, expected in (
+            (java, 'value = "/x", method = PUT', {"PUT": 1}),
+            (java, 'method = {GET, RequestMethod.POST}, path = "/x"', {"GET": 1, "POST": 1}),
+            (java, 'method = org.springframework.web.bind.annotation.RequestMethod.DELETE', {"DELETE": 1}),
+            (java, 'path = GET, params = "method = PUT"', {"ALL": 1}),
+            (kotlin, 'path = ["/x"], method = [PATCH]', {"PATCH": 1}),
+            (kotlin, 'method = arrayOf(GET, PUT)', {"GET": 1, "PUT": 1}),
+        ):
+            with self.subTest(arguments=arguments):
+                body = "void x() {}" if path == java else "fun x() {}"
+                self.assertEqual(self.route_types(path, f"@Controller class C {{ @RequestMapping({arguments}) {body} }}\n"), expected)
 
 
 class OriginTests(unittest.TestCase):
