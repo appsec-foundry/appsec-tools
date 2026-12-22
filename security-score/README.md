@@ -58,9 +58,8 @@ Incomplete processing is highlighted below the scope. Unrated areas have no bar;
 rated bars color the filled portion and leave the remainder dim. Profiles stay
 with their area, and Compose services are grouped by source file with their
 configuration keys, values and source lines retained. Long runtime and commit
-summaries wrap to the terminal width without dropping information.
-The overview names the declared frontend and backend technologies and what the
-rules can read. For Juice Shop it includes:
+summaries wrap to the terminal width.
+The overview starts with the declared technology stack. For Juice Shop it includes:
 
 ```text
 Frontend        Angular 22 (frontend/)
@@ -68,8 +67,10 @@ Backend         Express 4, Socket.IO 4
 Databases       MarsDB, SQLite
 Security libs   cors, express-ipfilter, express-jwt, express-rate-limit, helmet, jsonwebtoken,
                 jwt-decode, otplib, sanitize-html
-Rules cover     JavaScript, TypeScript
 ```
+
+The `Code` block below it ends with `Not checked` when the repository uses a language
+without rules or a backend framework whose routes are not read.
 
 It also separates route counts, HTTP methods and recognized API types,
 without listing paths:

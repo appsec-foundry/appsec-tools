@@ -222,7 +222,10 @@ def route_counts(path, text, budget):
     return total, counts, kinds
 
 
-SPRING_MAPPING = re.compile(r"@(Get|Post|Put|Delete|Patch|Request)Mapping\b")
+SPRING_MAPPING = re.compile(
+    r"@(?:org\.springframework\.web\.bind\.annotation\.)?"
+    r"(Get|Post|Put|Delete|Patch|Request)Mapping\b"
+)
 SPRING_ANNOTATIONS = re.compile(r"(?:\s*@[\w.]+(?:\s*\([^()]*(?:\([^()]*\)[^()]*)*\))?)*\s*")
 SPRING_TYPE = re.compile(r"\b(?:class|interface|object|record|enum)\b")
 

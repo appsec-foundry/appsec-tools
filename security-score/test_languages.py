@@ -309,6 +309,13 @@ class IntegrationTests(Invocation, unittest.TestCase):
                          ["org.springframework.boot:spring-boot-starter-data-jpa"])
 
 
+    def test_fully_qualified_spring_mappings_are_routes(self):
+        code = ('@RestController class C { @org.springframework.web.bind.annotation.GetMapping("/x") Item x() { return null; } '
+                '@com.example.GetMapping("/y") Item y() { return null; } }\n')
+        _, result = self.invoke({"src/main/java/a/C.java": code}, "--details")
+        self.assertEqual(result["overview"]["routes"]["by_type"], {"GET": 1})
+
+
 class OriginTests(unittest.TestCase):
     def test_package_directories_below_src_main_do_not_change_the_role(self):
         self.assertEqual(origin("src/main/java/org/example/samples/App.java"), "source")
