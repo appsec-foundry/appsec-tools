@@ -1002,6 +1002,10 @@ def stack_sections(style, overview, stack, runtimes, routes):
             "none recognized; may be generated or declared in a form the tool does not read"
             if backend else ""
         )
+    libraries = [
+        f"{side.capitalize()}: {names(rows)}"
+        for side, rows in stack["security_libraries_by_side"].items() if rows
+    ]
     gaps = [f"{safe(name)} (no rules)" for name in stack["languages_without_rules"]]
     gaps += [f"{safe(name)} routes" for name in stack["routes_not_read"]]
     files = overview["files"]
@@ -1011,7 +1015,7 @@ def stack_sections(style, overview, stack, runtimes, routes):
             ("Frontend", frontend or (known and "none recognized")),
             ("Backend", backend or (known and "none recognized")),
             ("Databases", names(stack["databases"])),
-            ("Security libs", names(stack["security_libraries"])),
+            ("Security libs", libraries),
             ("AI SDKs", names(overview.get("ai_sdks", []))),
             ("Runtimes", runtimes),
             ("Build and test", names([*overview["package_tools"], *overview["test_tools"]])),

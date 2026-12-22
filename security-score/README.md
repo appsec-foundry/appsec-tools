@@ -65,8 +65,9 @@ The overview starts with the declared technology stack. For Juice Shop it includ
 Frontend        Angular 22 (frontend/)
 Backend         Express 4, Socket.IO 4
 Databases       MarsDB, SQLite
-Security libs   cors, express-ipfilter, express-jwt, express-rate-limit, helmet, jsonwebtoken,
-                jwt-decode, otplib, sanitize-html
+Security libs   Frontend: jwt-decode
+                Backend: cors, express-ipfilter, express-jwt, express-rate-limit, helmet,
+                jsonwebtoken, otplib, sanitize-html
 ```
 
 The `Code` block below it ends with `Not checked` when the repository uses a language

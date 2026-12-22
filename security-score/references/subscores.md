@@ -52,7 +52,9 @@ checks or required-review gaps stays **Not assessed**. For example, one
 explicitly disabled certificate-validation check gives Deployment
 **69/100 · Needs improvement · limited evidence**, and one Spring Boot Actuator `*` exposure
 gives Deployment **92/100 · Very good, partial**, while other areas can remain
-**Not assessed**. Incomplete processing is identified separately and
+**Not assessed**, and `--details` states which evidence would rate it, what was
+found but needs manual review, and whether source could not be checked.
+Incomplete processing is identified separately and
 keeps exit status 1. Known findings are never converted into a successful scan.
 The assessment is best effort: a single file that cannot be parsed or is not
 read (oversized, binary, link) is listed in the coverage section and leaves its

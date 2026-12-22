@@ -639,6 +639,28 @@ class DetailPresentationTests(Invocation, unittest.TestCase):
         self.assertRegex(score.render(result, details=True),
                          r"(?m)^ +Not checked +PHP \(no rules\), Django routes$")
 
+    def test_unrated_areas_say_what_would_rate_them(self):
+        self.assertEqual(set(assessment.RATED_FROM), {d["id"] for d in assessment.CONFIG["domains"]})
+        repository = ("interface R extends JpaRepository<X, Long> {\n"
+                      '  @Query("select x from X x where x.id = :id") X f(Long id);\n}\n')
+        _, result = self.invoke({"src/main/java/a/R.java": repository}, "--details")
+        self.assertIsNone(self.area(result, "architecture")["score"])
+        text = " ".join(score.render(result, details=True).split())
+        self.assertIn("Needs at least one of: a request value followed into a database query", text)
+        self.assertIn("1 query call recognized, but not rated here: no request value was followed into a query.", text)
+        self.assertNotIn("source could not be checked", text)
+
+        _, result = self.invoke({"a.php": "<?php\n"}, "--details")
+        text = " ".join(score.render(result, details=True).split())
+        self.assertIn("Part of the application source could not be checked.", text)
+        self.assertIn("No AI use was recognized, but part of the application source could not be checked.", text)
+        self.assertNotIn("not rated here", text)
+
+        _, result = self.invoke({"app.py": "cursor.execute(build_query())\n"}, "--details")
+        self.assertIsNone(self.area(result, "data")["score"])
+        text = " ".join(score.render(result, details=True).split())
+        self.assertIn("Found, but unclear without manual review: query binding.", text)
+
 
 class EndpointTests(Invocation, unittest.TestCase):
     def test_spring_properties_and_resource_server_retain_realm_urls(self):

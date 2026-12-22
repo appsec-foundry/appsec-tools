@@ -113,6 +113,9 @@ the declared major version, not the installed one. Only entries of the bundled t
 appear, so this is no dependency list. Test and development dependencies count only
 for the frontend, where bundled UI frameworks are often declared. A folder in
 parentheses says where the manifest is, unless it is the repository root.
+`Security libs` separates frontend and backend by package and by the frameworks in the
+same manifest; `Other` means the manifest does not tell. Structured output adds
+`overview.stack.security_libraries_by_side`.
 `Not checked` appears only when there is such a language or framework. Structured
 output has the same data under `overview.stack`, including the languages with rules;
 `overview.frameworks` keeps the plain list of names.
